@@ -28,8 +28,9 @@ const state = {
   manualEdited: false,     // does samples.json have manual_edited=true?
   timelineMethod: 'edit',  // 'edit' | 'primary' | 'pv' | 'thr'
   editMode: false,
-  selection: null,         // {start, end} during drag
+  selection: null,         // {start, end} during drag or after drag (before apply)
   unsavedChanges: false,
+  zoom: 1.0,
   playTimer: null,
 };
 
@@ -58,6 +59,14 @@ const timelineMethodSel = $('timeline-method');
 const btnEditMode = $('btn-edit-mode');
 const stagePicker = $('stage-picker');
 const editHint = $('edit-hint');
+const zoomSlider = $('zoom-slider');
+const zoomValue = $('zoom-value');
+const timelineScroll = $('timeline-scroll');
+const timelineTooltip = $('timeline-tooltip');
+const selStart = $('sel-start');
+const selEnd = $('sel-end');
+const selInfo = $('sel-info');
+const btnClearSel = $('btn-clear-sel');
 const angleCanvas = $('angle-canvas');
 const countPvEl = $('count-pv');
 const countThrEl = $('count-thr');
@@ -133,6 +142,69 @@ function renderFrame() {
   frameCounter.textContent = `${state.currentIdx + 1} / ${state.frames.length}  (${f.time_ms}ms)`;
   drawTimeline();
   drawAngle();
+  scrollTimelineToCurrent();
+}
+
+// --- canvas sizing ----------------------------------------------------------
+function resizeTimelineCanvas() {
+  if (!timelineScroll) return;
+  const containerWidth = timelineScroll.clientWidth || 900;
+  const width = Math.max(containerWidth, 900) * state.zoom;
+  if (timelineCanvas.width !== width) {
+    timelineCanvas.width = width;
+    timelineCanvas.style.width = width + 'px';
+  }
+  drawTimeline();
+}
+
+function setZoom(v) {
+  state.zoom = Math.max(1, Math.min(10, Number(v) || 1));
+  zoomSlider.value = String(state.zoom);
+  zoomValue.textContent = state.zoom + 'x';
+  resizeTimelineCanvas();
+}
+
+function updateSelectionInputs() {
+  if (state.selection) {
+    const s = Math.min(state.selection.start, state.selection.end);
+    const e = Math.max(state.selection.start, state.selection.end);
+    selStart.value = String(s);
+    selEnd.value = String(e);
+    selStart.disabled = false;
+    selEnd.disabled = false;
+    btnClearSel.disabled = false;
+    selInfo.textContent = `${e - s + 1} frame(s)`;
+  } else {
+    selStart.value = '';
+    selEnd.value = '';
+    selStart.disabled = true;
+    selEnd.disabled = true;
+    btnClearSel.disabled = true;
+    selInfo.textContent = '';
+  }
+}
+
+function showTimelineTooltip(clientX, clientY) {
+  if (!state.frames.length) return;
+  const frameIdx = frameAtX(clientX);
+  const f = state.frames[frameIdx];
+  if (!f) return;
+  const stages = currentStageArray();
+  const stage = stages ? stages[frameIdx] : '?';
+  timelineTooltip.innerHTML = `frame ${frameIdx} · ${f.time_ms}ms · <span style="color:${STAGE_COLORS[stage] || '#fff'}">${stage || '?'}</span>`;
+  const wrap = timelineCanvas.parentElement;
+  const rect = wrap.getBoundingClientRect();
+  let left = clientX - rect.left + 12;
+  let top = clientY - rect.top - 28;
+  if (left + 140 > rect.width) left = rect.width - 140;
+  if (top < 0) top = clientY - rect.top + 18;
+  timelineTooltip.style.left = left + 'px';
+  timelineTooltip.style.top = top + 'px';
+  timelineTooltip.hidden = false;
+}
+
+function hideTimelineTooltip() {
+  timelineTooltip.hidden = true;
 }
 
 // --- clip list --------------------------------------------------------------
@@ -216,7 +288,7 @@ async function selectClip(videoId) {
   updateEditModeButton();
   updateSaveLabelsButton();
   resetCountsPanel();
-  drawTimeline();
+  resizeTimelineCanvas();
   drawAngle();
   renderFrame();
 }
@@ -370,35 +442,55 @@ function drawTimeline() {
 
   const stages = currentStageArray();
   const N = state.frames.length;
-  if (!N) return;
+  if (!N) {
+    updateSelectionInputs();
+    return;
+  }
 
   const colW = W / N;
+  const tickH = 10;
+
   if (stages) {
     for (let i = 0; i < N; i++) {
       ctx.fillStyle = STAGE_COLORS[stages[i]] || STAGE_COLORS[''];
-      ctx.fillRect(i * colW, 0, Math.ceil(colW) + 1, H);
+      ctx.fillRect(i * colW, 0, Math.ceil(colW) + 1, H - tickH);
     }
   } else {
     ctx.fillStyle = '#21262d';
-    ctx.fillRect(0, 0, W, H);
+    ctx.fillRect(0, 0, W, H - tickH);
     ctx.fillStyle = '#8b949e';
     ctx.font = '12px sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText('click "Auto Label" to detect stages', W / 2, H / 2 + 4);
+    ctx.fillText('click "Auto Label" to detect stages', W / 2, (H - tickH) / 2 + 4);
   }
 
-  // Selection overlay (during drag).
+  if (colW >= 10) {
+    const tickStep = colW >= 40 ? 1 : (colW >= 25 ? 2 : (colW >= 15 ? 5 : 10));
+    ctx.fillStyle = '#8b949e';
+    ctx.font = '9px monospace';
+    ctx.textAlign = 'center';
+    for (let i = 0; i < N; i += tickStep) {
+      const x = i * colW + colW / 2;
+      ctx.fillText(String(i), x, H - 1);
+    }
+  }
+
   if (state.selection) {
     const s = Math.min(state.selection.start, state.selection.end);
     const e = Math.max(state.selection.start, state.selection.end);
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.25)';
-    ctx.fillRect(s * colW, 0, (e - s + 1) * colW, H);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
+    ctx.fillRect(s * colW, 0, (e - s + 1) * colW, H - tickH);
     ctx.strokeStyle = '#ffffff';
     ctx.lineWidth = 1;
-    ctx.strokeRect(s * colW, 0, (e - s + 1) * colW, H);
+    ctx.strokeRect(s * colW + 0.5, 0.5, (e - s + 1) * colW - 1, H - tickH - 1);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '10px monospace';
+    ctx.textAlign = 'left';
+    ctx.fillText(`[${s}]`, s * colW + 2, 11);
+    ctx.textAlign = 'right';
+    ctx.fillText(`[${e}]`, (e + 1) * colW - 2, 11);
   }
 
-  // Playhead.
   const x = state.currentIdx * colW + colW / 2;
   ctx.strokeStyle = '#ffffff';
   ctx.lineWidth = 1.5;
@@ -406,6 +498,8 @@ function drawTimeline() {
   ctx.moveTo(x, 0);
   ctx.lineTo(x, H);
   ctx.stroke();
+
+  updateSelectionInputs();
 }
 
 function drawAngle() {
@@ -557,7 +651,6 @@ timelineCanvas.addEventListener('mousedown', (e) => {
     state.selection = { start: idx, end: idx };
     drawTimeline();
   } else {
-    // Click to seek.
     setPlaying(false);
     state.currentIdx = frameAtX(e.clientX);
     renderFrame();
@@ -565,13 +658,29 @@ timelineCanvas.addEventListener('mousedown', (e) => {
 });
 
 timelineCanvas.addEventListener('mousemove', (e) => {
-  if (!state.selection) return;
-  state.selection.end = frameAtX(e.clientX);
-  drawTimeline();
+  if (state.selection) {
+    state.selection.end = frameAtX(e.clientX);
+    drawTimeline();
+  } else if (state.frames.length > 0) {
+    showTimelineTooltip(e.clientX, e.clientY);
+  }
 });
+
+timelineCanvas.addEventListener('mouseleave', () => {
+  hideTimelineTooltip();
+});
+
+timelineCanvas.addEventListener('wheel', (e) => {
+  // Ctrl+wheel to zoom (trackpad pinch also sends ctrl).
+  if (!e.ctrlKey) return;
+  e.preventDefault();
+  const delta = e.deltaY < 0 ? 0.5 : -0.5;
+  setZoom(state.zoom + delta);
+}, { passive: false });
 
 window.addEventListener('mouseup', (e) => {
   if (!state.selection) return;
+  // If single-frame click (no drag), still show picker - it'll apply to one frame.
   showStagePicker(e.clientX, e.clientY);
 });
 
@@ -586,6 +695,64 @@ stagePicker.addEventListener('click', (e) => {
   } else {
     applyStageToSelection(stage);
   }
+});
+
+// --- zoom / selection inputs / angle click ----------------------------------
+zoomSlider.addEventListener('input', () => setZoom(zoomSlider.value));
+
+function applySelectionFromInputs() {
+  if (!state.editedStages) return;
+  const s = parseInt(selStart.value, 10);
+  const e = parseInt(selEnd.value, 10);
+  if (isNaN(s) || isNaN(e)) return;
+  const N = state.frames.length;
+  const cs = Math.max(0, Math.min(N - 1, s));
+  const ce = Math.max(0, Math.min(N - 1, e));
+  state.selection = { start: cs, end: ce };
+  hideStagePicker();
+  drawTimeline();
+}
+
+selStart.addEventListener('input', applySelectionFromInputs);
+selEnd.addEventListener('input', applySelectionFromInputs);
+
+btnClearSel.addEventListener('click', () => {
+  state.selection = null;
+  hideStagePicker();
+  drawTimeline();
+});
+
+angleCanvas.addEventListener('click', (e) => {
+  if (state.frames.length === 0) return;
+  setPlaying(false);
+  const rect = angleCanvas.getBoundingClientRect();
+  const x = (e.clientX - rect.left) / rect.width * angleCanvas.width;
+  const padL = 40, padR = 20;
+  const plotW = angleCanvas.width - padL - padR;
+  const N = state.frames.length;
+  const idx = Math.max(0, Math.min(N - 1, Math.round((x - padL) / plotW * (N - 1))));
+  state.currentIdx = idx;
+  renderFrame();
+  // Scroll timeline to bring current frame into view.
+  scrollTimelineToCurrent();
+});
+
+function scrollTimelineToCurrent() {
+  if (!timelineScroll) return;
+  const W = timelineCanvas.width;
+  const N = state.frames.length;
+  if (!N) return;
+  const colW = W / N;
+  const targetX = state.currentIdx * colW;
+  const viewLeft = timelineScroll.scrollLeft;
+  const viewRight = viewLeft + timelineScroll.clientWidth;
+  if (targetX < viewLeft + 40 || targetX > viewRight - 40) {
+    timelineScroll.scrollLeft = Math.max(0, targetX - timelineScroll.clientWidth / 2);
+  }
+}
+
+window.addEventListener('resize', () => {
+  if (state.currentVideoId) resizeTimelineCanvas();
 });
 
 // --- event wiring -----------------------------------------------------------

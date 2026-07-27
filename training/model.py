@@ -8,10 +8,11 @@ class ConvStem(nn.Module):
     def __init__(self, input_dim: int, hidden_dim: int) -> None:
         super().__init__()
         self.net = nn.Sequential(
-            nn.Conv1d(input_dim, 64, kernel_size=3, padding=1),
+            # Preserve every timestep while expanding the temporal context.
+            nn.Conv1d(input_dim, 64, kernel_size=5, padding=2),
             nn.BatchNorm1d(64),
             nn.ReLU(inplace=True),
-            nn.Conv1d(64, hidden_dim, kernel_size=3, padding=1),
+            nn.Conv1d(64, hidden_dim, kernel_size=5, padding=4, dilation=2),
             nn.BatchNorm1d(hidden_dim),
             nn.ReLU(inplace=True),
         )
@@ -57,7 +58,7 @@ class ConvTinyTransformer(nn.Module):
         num_heads: int = 4,
         num_layers: int = 2,
         mlp_ratio: float = 2.0,
-        dropout: float = 0.1,
+        dropout: float = 0.15,
         num_action_classes: int = 3,
         num_stage_classes: int = 4,
     ) -> None:

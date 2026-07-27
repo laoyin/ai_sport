@@ -53,7 +53,7 @@ object VideoFrameSampler {
         poseEstimator: PoseEstimator,
         repCounter: NativeRepCounter? = null,
         forcedSportType: String = "auto",
-        maxFrames: Int = 120
+        maxFrames: Int = PoseSamplingConfig.DEFAULT_MAX_VIDEO_SAMPLES
     ): VideoKeyFrameResult? {
         val retriever = MediaMetadataRetriever()
         return try {
@@ -62,12 +62,12 @@ object VideoFrameSampler {
                 ?.toLongOrNull()
                 ?: 0L
             val sampleCount = when {
-                durationMs >= 20_000L -> minOf(maxFrames, 120)
-                durationMs >= 12_000L -> minOf(maxFrames, 96)
-                durationMs >= 8_000L -> minOf(maxFrames, 72)
-                durationMs > 0L -> minOf(maxFrames, 60)
+                durationMs > 0L -> {
+                    val byInterval = (durationMs / PoseSamplingConfig.SAMPLE_INTERVAL_MS).toInt() + 1
+                    minOf(maxFrames, byInterval.coerceAtLeast(8))
+                }
                 else -> 20
-            }.coerceAtLeast(8)
+            }
 
             val samples = mutableListOf<ExerciseFrameSample>()
             val sampledPoseFrames = mutableListOf<SampledPoseFrame>()
@@ -154,7 +154,7 @@ object VideoFrameSampler {
     }
 
     private fun normalizeFrame(frame: Bitmap): Bitmap {
-        val maxEdge = 1280
+        val maxEdge = PoseSamplingConfig.ANALYSIS_MAX_EDGE
         val longEdge = max(frame.width, frame.height)
         if (longEdge <= maxEdge) {
             return frame
@@ -169,7 +169,7 @@ object VideoFrameSampler {
     }
 
     private fun createPreviewBitmap(frame: Bitmap): Bitmap {
-        val maxEdge = 480
+        val maxEdge = PoseSamplingConfig.EXPORT_PREVIEW_MAX_EDGE
         val longEdge = max(frame.width, frame.height)
         if (longEdge <= maxEdge) {
             return frame.copy(Bitmap.Config.ARGB_8888, false)

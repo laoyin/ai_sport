@@ -10,6 +10,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -32,7 +33,9 @@ object AnnotationExport {
         analysisMode: String,
         sampledPoseFrames: List<SampledPoseFrame>,
         frameSamples: List<ExerciseFrameSample>,
-        motionSummary: VideoMotionSummary?
+        motionSummary: VideoMotionSummary?,
+        recordedVideoFile: File? = null,
+        runtimeLog: String = ""
     ): AnnotationExportResult {
         require(sampledPoseFrames.size == frameSamples.size) {
             "Sampled pose frames and frame samples must have the same size"
@@ -86,8 +89,16 @@ object AnnotationExport {
             put("confidence", motionSummary?.confidence ?: 0f)
         }
 
+        copyRecordedVideoIfNeeded(recordedVideoFile, exportDir)?.let { copiedFile ->
+            manifest.put("recorded_video", copiedFile.name)
+            manifest.put("recorded_video_path", copiedFile.absolutePath)
+        }
+
         File(exportDir, "samples.json").writeText(samplesJson.toString(2), Charsets.UTF_8)
         File(exportDir, "manifest.json").writeText(manifest.toString(2), Charsets.UTF_8)
+        if (runtimeLog.isNotBlank()) {
+            File(exportDir, "runtime.log").writeText(runtimeLog, Charsets.UTF_8)
+        }
         return AnnotationExportResult(exportDir, sampledPoseFrames.size)
     }
 
@@ -96,10 +107,12 @@ object AnnotationExport {
         analysisMode: String,
         sampledPoseFrames: List<SampledPoseFrame>
     ): String {
+        val normalizedLabel = videoLabel.lowercase(Locale.ROOT)
         val sourceType = when {
-            videoLabel.contains("相机") -> "camera_video"
-            videoLabel.contains("视频") -> "album_video"
-            videoLabel.contains("图片") -> "album_image"
+            normalizedLabel.contains("live workout") -> "live_workout"
+            normalizedLabel.contains("recorded video") || normalizedLabel.contains("camera video") || videoLabel.contains("相机视频") -> "camera_video"
+            normalizedLabel.contains("album video") || videoLabel.contains("相册视频") || videoLabel.contains("视频") -> "album_video"
+            normalizedLabel.contains("album image") || normalizedLabel.contains("camera photo") || videoLabel.contains("图片") || videoLabel.contains("照片") -> "album_image"
             else -> "video"
         }
         val mode = when (analysisMode) {
@@ -116,6 +129,20 @@ object AnnotationExport {
     private fun saveJpeg(bitmap: Bitmap, target: File) {
         FileOutputStream(target).use { output ->
             bitmap.compress(Bitmap.CompressFormat.JPEG, 95, output)
+        }
+    }
+
+    private fun copyRecordedVideoIfNeeded(recordedVideoFile: File?, exportDir: File): File? {
+        if (recordedVideoFile == null || !recordedVideoFile.exists() || recordedVideoFile.length() <= 0L) {
+            return null
+        }
+        val extension = recordedVideoFile.extension.ifBlank { "mp4" }
+        val target = File(exportDir, "session_record.$extension")
+        return try {
+            recordedVideoFile.copyTo(target, overwrite = true)
+            target
+        } catch (_: IOException) {
+            null
         }
     }
 

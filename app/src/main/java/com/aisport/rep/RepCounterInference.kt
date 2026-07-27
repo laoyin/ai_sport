@@ -70,7 +70,21 @@ object RepCounterInference {
                 else -> "background"
             }
         }
-        val predictedCount = if (predAction == "push_up") countFromStageLabels(predStages) else 0
+        val activeStageFrames = predStages.count { it == "up" || it == "down" || it == "transition" }
+        val activeStageWindows = stageVotes
+            .chunked(NativeRepCounter.SEQ_LEN)
+            .count { window ->
+                window.count { votes -> argmax(votes) != 0 } >= max(4, NativeRepCounter.SEQ_LEN / 8)
+            }
+        val pushUpVotes = actionVotes.getOrElse(1) { 0 }
+        // Background is often the majority because the user enters/leaves the
+        // camera view. Count only when there is sustained push-up evidence.
+        val inferredPredAction = when {
+            pushUpVotes >= 2 || activeStageWindows >= 2 || activeStageFrames >= max(8, samples.size / 50) -> "push_up"
+            predAction == "sit_up" && actionVotes.getOrElse(2) { 0 } >= 2 -> "sit_up"
+            else -> "background"
+        }
+        val predictedCount = if (inferredPredAction == "push_up") countFromStageLabels(predStages) else 0
         val stageHint = when (predStages.lastOrNull()) {
             "up" -> "MNN判断当前接近起始/撑起位置"
             "down" -> "MNN判断当前处于下压最低位"
@@ -81,8 +95,8 @@ object RepCounterInference {
         val inferredSportType = when {
             forcedSportType == "push_up" -> "push_up"
             forcedSportType == "squat" -> "squat"
-            predAction == "push_up" -> "push_up"
-            predAction == "sit_up" -> "sit_up"
+            inferredPredAction == "push_up" -> "push_up"
+            inferredPredAction == "sit_up" -> "sit_up"
             else -> "unknown"
         }
         val modelSummary = VideoMotionSummary(
@@ -90,7 +104,7 @@ object RepCounterInference {
             repetitionCount = predictedCount,
             stageHint = stageHint,
             confidence = avgConfidence,
-            debug = "mnn_action=$predAction windows=$windows count=$predictedCount avg_conf=${"%.2f".format(avgConfidence)}",
+            debug = "mnn_action=$inferredPredAction windows=$windows count=$predictedCount avg_conf=${"%.2f".format(avgConfidence)} active_windows=$activeStageWindows active_frames=$activeStageFrames action_votes=${actionVotes.joinToString(",")}",
             sampleTimesMs = samples.map { it.timeMs },
             squatAngles = samples.map { it.squatAngle.safeAngle() },
             pushupAngles = samples.map { it.pushupAngle.safeAngle() },
@@ -126,40 +140,72 @@ object RepCounterInference {
             }
         }
 
-        values += sample.pushupAngle.safeAngle()
-        values += sample.squatAngle.safeAngle()
-        values += sample.pushupDepth
-        values += sample.torsoLinearity
-        values += sample.torsoHorizontal
-        values += sample.torsoVertical
-        values += sample.leftElbowAngle.safeAngle()
-        values += sample.rightElbowAngle.safeAngle()
-        values += sample.leftKneeAngle.safeAngle()
-        values += sample.rightKneeAngle.safeAngle()
-        values += sample.hipToShoulderYDiff
-        values += sample.hipToWristYDiff
+        val pushupAngle = sample.pushupAngle.safeAngle()
+        val squatAngle = sample.squatAngle.safeAngle()
+        val pushupDepth = sample.pushupDepth
+        val torsoLinearity = sample.torsoLinearity
+        val torsoHorizontal = sample.torsoHorizontal
+        val torsoVertical = sample.torsoVertical
+        val leftElbowAngle = sample.leftElbowAngle.safeAngle()
+        val rightElbowAngle = sample.rightElbowAngle.safeAngle()
+        val leftKneeAngle = sample.leftKneeAngle.safeAngle()
+        val rightKneeAngle = sample.rightKneeAngle.safeAngle()
+        val hipToShoulderYDiff = sample.hipToShoulderYDiff
+        val hipToWristYDiff = sample.hipToWristYDiff
 
-        values += delta(prevSample?.pushupAngle, sample.pushupAngle)
-        values += delta(prevSample?.pushupDepth, sample.pushupDepth)
-        values += delta(prevSample?.torsoHorizontal, sample.torsoHorizontal)
-        values += delta(prevSample?.hipToShoulderYDiff, sample.hipToShoulderYDiff)
-        values += delta(prevSample?.leftElbowAngle, sample.leftElbowAngle)
-        values += delta(prevSample?.rightElbowAngle, sample.rightElbowAngle)
+        values += pushupAngle
+        values += squatAngle
+        values += pushupDepth
+        values += torsoLinearity
+        values += torsoHorizontal
+        values += torsoVertical
+        values += leftElbowAngle
+        values += rightElbowAngle
+        values += leftKneeAngle
+        values += rightKneeAngle
+        values += hipToShoulderYDiff
+        values += hipToWristYDiff
+
+        values += delta(prevSample?.pushupAngle, pushupAngle)
+        values += delta(prevSample?.pushupDepth, pushupDepth)
+        values += delta(prevSample?.torsoHorizontal, torsoHorizontal)
+        values += delta(prevSample?.hipToShoulderYDiff, hipToShoulderYDiff)
+        values += delta(prevSample?.leftElbowAngle, leftElbowAngle)
+        values += delta(prevSample?.rightElbowAngle, rightElbowAngle)
         values += sample.score
         return values.toFloatArray()
     }
 
     fun countFromStageLabels(labels: List<String>): Int {
         var reps = 0
-        var inDown = false
+        var hasReachedDown = false
+        var downStreak = 0
+        var upStreak = 0
         labels.forEach { label ->
-            if (label == "down") {
-                if (!inDown) {
-                    reps += 1
-                    inDown = true
+            when (label) {
+                "down" -> {
+                    downStreak += 1
+                    upStreak = 0
+                    if (downStreak >= 1) {
+                        hasReachedDown = true
+                    }
                 }
-            } else {
-                inDown = false
+
+                "up" -> {
+                    upStreak += 1
+                    downStreak = 0
+                    if (hasReachedDown && upStreak >= 1) {
+                        reps += 1
+                        hasReachedDown = false
+                        upStreak = 0
+                    }
+                }
+
+                else -> {
+                    // Keep a completed down phase across transition frames.
+                    downStreak = 0
+                    upStreak = 0
+                }
             }
         }
         return reps
@@ -182,7 +228,14 @@ object RepCounterInference {
         }
         return ruleSummary.copy(
             inferredSportType = if (modelSummary.inferredSportType != "unknown") modelSummary.inferredSportType else ruleSummary.inferredSportType,
-            repetitionCount = modelSummary.repetitionCount,
+            // The model needs a complete rolling window and can temporarily report
+            // zero while the rule signal has already confirmed a repetition.
+            // Keep the immediate feedback responsive and let the model correct it
+            // once enough stage votes are available.
+            repetitionCount = conservativeRepCount(
+                ruleSummary.repetitionCount,
+                modelSummary.repetitionCount
+            ),
             stageHint = modelSummary.stageHint,
             confidence = max(ruleSummary.confidence, modelSummary.confidence),
             debug = "${ruleSummary.debug} | ${modelSummary.debug}",
@@ -191,6 +244,14 @@ object RepCounterInference {
     }
 
     private fun argmax(values: IntArray): Int = values.indices.maxByOrNull { values[it] } ?: 0
+
+    private fun conservativeRepCount(primary: Int, secondary: Int): Int {
+        return if (primary > 0 && secondary > 0) {
+            minOf(primary, secondary)
+        } else {
+            maxOf(primary, secondary)
+        }
+    }
 
     private fun softmaxMax(logits: FloatArray): Float {
         if (logits.isEmpty()) return 0f

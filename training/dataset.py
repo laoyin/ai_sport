@@ -152,6 +152,9 @@ def build_frame_feature(
 
     feats = record.features or {}
     prev_feats = prev_record.features if prev_record is not None else {}
+    # Keep the exported handcrafted features unchanged. They are part of the
+    # existing training distribution; validity gating is handled by the raw
+    # keypoint mask and the live body gate, not by rewriting every angle.
 
     for name in HANDCRAFTED_FEATURES:
         feature.append(_safe_float(feats.get(name, 0.0)))
@@ -171,6 +174,7 @@ class PoseSequenceDataset(Dataset):
         data_path: str | Path,
         seq_len: int = 32,
         stride: int = 4,
+        video_ids: set[str] | None = None,
     ) -> None:
         self.seq_len = seq_len
         self.samples: List[Dict[str, Any]] = []
@@ -178,7 +182,9 @@ class PoseSequenceDataset(Dataset):
         records = load_records(data_path)
         grouped = group_by_video(records)
 
-        for _, frames in grouped.items():
+        for video_id, frames in grouped.items():
+            if video_ids is not None and video_id not in video_ids:
+                continue
             if len(frames) < seq_len:
                 continue
             feature_cache = [
@@ -191,7 +197,28 @@ class PoseSequenceDataset(Dataset):
                 window_frames = frames[start:end]
                 window_features = feature_cache[start:end]
 
-                action_name = window_frames[seq_len // 2].sport_type
+                # Action is a window-level target, not a video-level target.
+                # A video can be a push-up video while its beginning/end is
+                # idle. Require enough active stages in this 32-frame window
+                # before assigning the push-up action.
+                active_stage_count = sum(
+                    frame.stage_label in {"up", "down", "transition"}
+                    for frame in window_frames
+                )
+                min_active_frames = max(4, seq_len // 8)
+                active_frame = next(
+                    (
+                        frame
+                        for frame in window_frames
+                        if frame.stage_label in {"up", "down", "transition"}
+                    ),
+                    None,
+                )
+                action_name = (
+                    active_frame.sport_type
+                    if active_stage_count >= min_active_frames and active_frame is not None
+                    else "background"
+                )
                 action_id = ACTION_TO_ID.get(action_name, 0)
                 stage_ids = [STAGE_TO_ID.get(f.stage_label, 0) for f in window_frames]
 

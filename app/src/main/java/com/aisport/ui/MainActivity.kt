@@ -9,6 +9,8 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
 import android.provider.MediaStore
+import android.util.Size
+import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -17,6 +19,13 @@ import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.video.FileOutputOptions
+import androidx.camera.video.Quality
+import androidx.camera.video.QualitySelector
+import androidx.camera.video.Recorder
+import androidx.camera.video.Recording
+import androidx.camera.video.VideoCapture
+import androidx.camera.video.VideoRecordEvent
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -67,6 +76,7 @@ import androidx.core.content.FileProvider
 import com.aisport.camera.LiveWorkoutChart
 import com.aisport.camera.LiveWorkoutSession
 import com.aisport.camera.LiveWorkoutSnapshot
+import com.aisport.camera.PoseOverlayView
 import com.aisport.camera.RealtimeFrameAnalyzer
 import com.aisport.engine.MnnEngine
 import com.aisport.exercise.ExerciseFrameSample
@@ -109,15 +119,20 @@ data class SportUiState(
     val selectedFrameKey: String? = null,
     val liveMode: Boolean = false,
     val liveRunning: Boolean = false,
+    val liveCountdown: Int = 0,
+    val targetReps: Int = 10,
     val liveRepCount: Int = 0,
     val liveConfidence: Float = 0f,
     val liveWaveform: List<Float> = emptyList(),
     val liveElapsedMs: Long = 0L,
     val liveSportType: String = "unknown",
     val liveDebug: String = "",
+    val livePrompt: String = "Position your body in the frame",
     val liveCalories: Float = 0f,
     val liveAverageRepSeconds: Float = 0f,
-    val liveOverlayBitmap: Bitmap? = null
+    val liveOverlayBitmap: Bitmap? = null,
+    val liveSourceWidth: Int = 1,
+    val liveSourceHeight: Int = 1
 )
 
 data class DiagnosticFramePreview(
@@ -142,6 +157,9 @@ class MainActivity : ComponentActivity() {
     private var livePreviewView: PreviewView? = null
     private var liveCameraBound = false
     private var liveWorkoutSession: LiveWorkoutSession? = null
+    private var liveRecording: Recording? = null
+    private var liveRecordingFile: File? = null
+    private var pendingLiveExport: Pair<LiveWorkoutSnapshot, String>? = null
     private var pendingVideoUri: Uri? = null
 
     private var uiState by mutableStateOf(SportUiState())
@@ -193,6 +211,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        stopLiveRecording()
+        keepScreenOn(false)
         cameraProvider?.unbindAll()
         liveCameraBound = false
         cameraExecutor.shutdown()
@@ -226,23 +246,29 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun startLiveWorkoutMode() {
+        liveRecordingFile = null
         liveWorkoutSession = LiveWorkoutSession(
             poseEstimator = { bitmap -> poseEstimator.estimate(bitmap) },
             repCounter = repCounter,
             forcedSportType = uiState.analysisMode
         )
+        keepScreenOn(true)
         uiState = uiState.copy(
             liveMode = true,
-            liveRunning = true,
+            liveRunning = false,
+            liveCountdown = 3,
             liveRepCount = 0,
             liveConfidence = 0f,
             liveWaveform = emptyList(),
             liveElapsedMs = 0L,
             liveSportType = "unknown",
             liveDebug = "",
+            livePrompt = "Position your body in the frame",
             liveCalories = 0f,
             liveAverageRepSeconds = 0f,
             liveOverlayBitmap = null,
+            liveSourceWidth = 1,
+            liveSourceHeight = 1,
             selectedBitmap = null,
             diagnosticBitmap = null,
             sampledDiagnosticFrames = emptyList(),
@@ -257,13 +283,34 @@ class MainActivity : ComponentActivity() {
             lastExportDir = null,
             sourceLabel = "Live camera",
             selectedFrameKey = null,
-            status = "Live workout started"
+            status = "Get ready. Workout starts in 3 seconds"
         )
         liveCameraBound = false
-        livePreviewView?.let { bindLiveCamera(it) }
+        thread {
+            for (value in 3 downTo 1) {
+                runOnUiThread {
+                    if (uiState.liveMode && !uiState.liveRunning) {
+                        uiState = uiState.copy(liveCountdown = value)
+                    }
+                }
+                Thread.sleep(1000L)
+            }
+            runOnUiThread {
+                if (uiState.liveMode && !uiState.liveRunning) {
+                    uiState = uiState.copy(
+                        liveRunning = true,
+                        liveCountdown = 0,
+                        status = "Live workout started, recording now"
+                    )
+                    livePreviewView?.let { bindLiveCamera(it) }
+                }
+            }
+        }
     }
 
     private fun stopLiveWorkoutMode() {
+        keepScreenOn(false)
+        stopLiveRecording()
         cameraProvider?.unbindAll()
         liveCameraBound = false
         val snapshot = liveWorkoutSession?.finish()
@@ -272,6 +319,7 @@ class MainActivity : ComponentActivity() {
             uiState = uiState.copy(
                 liveMode = false,
                 liveRunning = false,
+                liveCountdown = 0,
                 status = "Live workout ended with no valid result"
             )
             return
@@ -286,11 +334,17 @@ class MainActivity : ComponentActivity() {
         providerFuture.addListener({
             val provider = providerFuture.get()
             cameraProvider = provider
-
             val preview = Preview.Builder().build().also {
                 it.setSurfaceProvider(previewView.surfaceProvider)
             }
+            val recorder = Recorder.Builder()
+                .setQualitySelector(QualitySelector.from(Quality.SD))
+                .build()
+            val videoCapture = VideoCapture.withOutput(recorder)
             val analysis = ImageAnalysis.Builder()
+                .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
+                .setTargetResolution(Size(640, 480))
+                .setImageQueueDepth(2)
                 .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                 .build()
                 .also { analyzer ->
@@ -298,17 +352,35 @@ class MainActivity : ComponentActivity() {
                         val metrics = liveWorkoutSession?.processFrame(bitmap, timestampMs) ?: return@RealtimeFrameAnalyzer
                         runOnUiThread {
                             uiState = uiState.copy(
-                                liveRepCount = metrics.repetitionCount,
+                                // A live callback may contain a shorter model window
+                                // and briefly report a lower value. Reps are monotonic
+                                // during one session; the final report is recalculated
+                                // from the complete captured sequence after Stop.
+                                // Keep the last valid count when the user
+                                // stands up or picks up the phone after a set.
+                                // Invalid frames must not add new repetitions.
+                                liveRepCount = if (metrics.bodyValid) {
+                                    maxOf(uiState.liveRepCount, metrics.repetitionCount)
+                                } else {
+                                    uiState.liveRepCount
+                                },
                                 liveConfidence = metrics.confidence,
                                 liveWaveform = metrics.waveform,
                                 liveElapsedMs = metrics.elapsedMs,
                                 liveSportType = metrics.inferredSportType,
-                                liveDebug = metrics.debug,
+                                liveDebug = "gate=${metrics.gateState} | ${metrics.gateReason} | ${metrics.debug}",
+                                livePrompt = livePromptFor(metrics.gateState, metrics.gateReason, metrics.repetitionCount),
                                 liveCalories = metrics.calories,
                                 liveAverageRepSeconds = metrics.averageRepSeconds,
                                 liveOverlayBitmap = metrics.overlayBitmap,
+                                liveSourceWidth = metrics.sourceWidth,
+                                liveSourceHeight = metrics.sourceHeight,
                                 poseEstimate = metrics.poseEstimate,
-                                status = "Live tracking: ${sportTypeLabel(metrics.inferredSportType)} ${metrics.repetitionCount} reps"
+                                status = if (uiState.analysisMode == "push_up") {
+                                    "Push-up ${metrics.gateState}: ${metrics.gateReason}"
+                                } else {
+                                    "Live tracking: ${sportTypeLabel(metrics.inferredSportType)} ${metrics.repetitionCount} reps"
+                                }
                             )
                         }
                     })
@@ -316,10 +388,11 @@ class MainActivity : ComponentActivity() {
 
             provider.unbindAll()
             try {
-                provider.bindToLifecycle(this, CameraSelector.DEFAULT_FRONT_CAMERA, preview, analysis)
+                provider.bindToLifecycle(this, CameraSelector.DEFAULT_FRONT_CAMERA, preview, analysis, videoCapture)
             } catch (_: Throwable) {
-                provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
+                provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis, videoCapture)
             }
+            startLiveRecording(videoCapture)
             liveCameraBound = true
         }, ContextCompat.getMainExecutor(this))
     }
@@ -341,7 +414,7 @@ class MainActivity : ComponentActivity() {
             selectedBitmap = selectedBitmap,
             diagnosticBitmap = diagnosticBitmap,
             sampledDiagnosticFrames = candidatePreviews,
-            sampledPoseFrames = snapshot.candidateFrames,
+            sampledPoseFrames = snapshot.sampledPoseFrames,
             frameSamples = snapshot.frameSamples,
             timelineBitmap = WorkoutTimelineRenderer.render(snapshot.motionSummary),
             poseEstimate = selectedPoseEstimate,
@@ -353,7 +426,100 @@ class MainActivity : ComponentActivity() {
             selectedFrameKey = defaultPreview?.key,
             status = "Live workout finished, generating report"
         )
+        pendingLiveExport = snapshot to selectedLabel
+        flushPendingLiveExportIfReady()
         analyzeAndGeneratePoster()
+    }
+
+    private fun keepScreenOn(enabled: Boolean) {
+        if (enabled) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    private fun createLiveRecordingFile(): File {
+        val dir = File(getExternalFilesDir(null) ?: cacheDir, "live_records").apply { mkdirs() }
+        return File(dir, "live_${System.currentTimeMillis()}.mp4")
+    }
+
+    private fun startLiveRecording(videoCapture: VideoCapture<Recorder>) {
+        if (liveRecording != null) return
+        val outputFile = createLiveRecordingFile()
+        liveRecordingFile = outputFile
+        val outputOptions = FileOutputOptions.Builder(outputFile).build()
+        liveRecording = videoCapture.output
+            .prepareRecording(this, outputOptions)
+            .start(ContextCompat.getMainExecutor(this)) { event ->
+                when (event) {
+                    is VideoRecordEvent.Start -> {
+                        runOnUiThread {
+                            uiState = uiState.copy(
+                                status = "Live workout started, recording to ${outputFile.name}"
+                            )
+                        }
+                    }
+
+                    is VideoRecordEvent.Finalize -> {
+                        val fileName = liveRecordingFile?.name ?: outputFile.name
+                        val message = if (!event.hasError()) {
+                            "Live recording saved: $fileName"
+                        } else {
+                            "Live recording failed: ${event.error}"
+                        }
+                        liveRecording = null
+                        runOnUiThread {
+                            flushPendingLiveExportIfReady()
+                            if (!uiState.liveRunning) {
+                                uiState = uiState.copy(status = message)
+                            }
+                        }
+                    }
+                }
+            }
+    }
+
+    private fun stopLiveRecording() {
+        liveRecording?.stop()
+    }
+
+    private fun flushPendingLiveExportIfReady() {
+        val pending = pendingLiveExport ?: return
+        if (liveRecording != null) {
+            uiState = uiState.copy(status = "Live workout finished, finalizing recording and labels")
+            return
+        }
+        pendingLiveExport = null
+        autoExportLiveAnnotationPackage(pending.first, pending.second)
+    }
+
+    private fun autoExportLiveAnnotationPackage(
+        snapshot: LiveWorkoutSnapshot,
+        label: String
+    ) {
+        val analysisMode = uiState.analysisMode
+        thread {
+            try {
+                val result = AnnotationExport.exportVideoAnnotationPackage(
+                    context = this,
+                    videoLabel = "${label}_live",
+                    analysisMode = analysisMode,
+                    sampledPoseFrames = snapshot.sampledPoseFrames,
+                    frameSamples = snapshot.frameSamples,
+                    motionSummary = snapshot.motionSummary,
+                    recordedVideoFile = liveRecordingFile,
+                    runtimeLog = snapshot.runtimeLog
+                )
+                runOnUiThread {
+                    uiState = uiState.copy(
+                        lastExportDir = result.directory.absolutePath,
+                        status = "Live report ready. Labels exported to ${result.directory.name}"
+                    )
+                }
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     private fun loadBitmap(uri: Uri) {
@@ -657,17 +823,29 @@ class MainActivity : ComponentActivity() {
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(18.dp)
                 ) {
-                    HeroHeader(uiState)
-                    Column(
-                        modifier = Modifier.padding(horizontal = 16.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp)
-                    ) {
-                        StatusCard(uiState)
-                        ActionArea()
-                        if (uiState.liveMode) {
+                    if (uiState.liveMode) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
                             LiveWorkoutCard(uiState)
+                            PrimaryActionButton(
+                                label = if (uiState.liveCountdown > 0) "Cancel" else "Finish Workout",
+                                enabled = uiState.liveMode,
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = { stopLiveWorkoutMode() }
+                            )
                         }
-                        if (!uiState.liveMode && (uiState.motionSummary != null || uiState.analysis != null)) {
+                    } else {
+                        HeroHeader(uiState)
+                        Column(
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(16.dp)
+                        ) {
+                            StatusCard(uiState)
+                            ActionArea()
+                        }
+                        if (uiState.motionSummary != null || uiState.analysis != null) {
                             WorkoutReportCard(
                                 analysis = uiState.analysis,
                                 motionSummary = uiState.motionSummary,
@@ -675,15 +853,15 @@ class MainActivity : ComponentActivity() {
                                 fallbackQuality = uiState.poseEstimate?.qualityHint
                             )
                         }
-                        PreviewCard("Source frame", uiState.selectedBitmap)
-                        PreviewCard("Pose overlay", uiState.diagnosticBitmap)
-                        PreviewCard("Motion timeline", uiState.timelineBitmap)
-                        PreviewCard("Workout poster", uiState.posterBitmap)
-                        SampledFrameGallery(uiState.sampledDiagnosticFrames, uiState.selectedFrameKey) { frame ->
-                            selectCandidateFrame(frame)
+                            PreviewCard("Source frame", uiState.selectedBitmap)
+                            PreviewCard("Pose overlay", uiState.diagnosticBitmap)
+                            PreviewCard("Motion timeline", uiState.timelineBitmap)
+                            PreviewCard("Workout poster", uiState.posterBitmap)
+                            SampledFrameGallery(uiState.sampledDiagnosticFrames, uiState.selectedFrameKey) { frame ->
+                                selectCandidateFrame(frame)
+                            }
+                            AnalysisCard(uiState.analysis, uiState.lastSavedUri)
                         }
-                        AnalysisCard(uiState.analysis, uiState.lastSavedUri)
-                    }
                     Spacer(modifier = Modifier.height(8.dp))
                 }
             }
@@ -831,10 +1009,28 @@ class MainActivity : ComponentActivity() {
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Workout Target", fontWeight = FontWeight.Bold, color = Color(0xFF111827))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        listOf(5, 10, 20).forEach { target ->
+                            ModeChip(
+                                label = "$target reps",
+                                selected = uiState.targetReps == target,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                uiState = uiState.copy(
+                                    targetReps = target,
+                                    status = "Target set to $target reps"
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Live Workout", fontWeight = FontWeight.Bold, color = Color(0xFF111827))
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
                         PrimaryActionButton(
-                            label = "Start Live",
+                            label = "Start Live · ${uiState.targetReps} reps",
                             enabled = uiState.modelReady && !uiState.liveRunning,
                             modifier = Modifier.weight(1f),
                             onClick = { ensureCameraPermissionAndStart() }
@@ -994,6 +1190,44 @@ class MainActivity : ComponentActivity() {
                             bindLiveCamera(previewView)
                         }
                     )
+                    AndroidView(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(420.dp),
+                        factory = { context -> PoseOverlayView(context) },
+                        update = { overlayView ->
+                            val bitmap = state.liveOverlayBitmap
+                            overlayView.setPose(
+                                state.poseEstimate,
+                                state.liveSourceWidth,
+                                state.liveSourceHeight,
+                                mirrorX = true,
+                                rotateCcw90 = true
+                            )
+                        }
+                    )
+                    if (state.liveCountdown > 0) {
+                        Card(
+                            modifier = Modifier.align(Alignment.Center),
+                            shape = RoundedCornerShape(28.dp),
+                            colors = CardDefaults.cardColors(containerColor = Color(0xE60F172A))
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 30.dp, vertical = 22.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text("GET READY", color = Color(0xFFB8F2D0), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                Text(
+                                    state.liveCountdown.toString(),
+                                    color = Color.White,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 64.sp
+                                )
+                                Text("Target  ${state.targetReps} reps", color = Color.White.copy(alpha = 0.82f))
+                            }
+                        }
+                    }
                     Card(
                         modifier = Modifier
                             .align(Alignment.TopStart)
@@ -1013,6 +1247,11 @@ class MainActivity : ComponentActivity() {
                                 color = Color(0xFFF6D777),
                                 fontWeight = FontWeight.SemiBold
                             )
+                            Text(
+                                "Target  ${state.targetReps}",
+                                color = Color.White.copy(alpha = 0.72f),
+                                fontSize = 12.sp
+                            )
                         }
                     }
                     Card(
@@ -1027,6 +1266,46 @@ class MainActivity : ComponentActivity() {
                             Text("Pace  ${WorkoutInsights.formatPace(state.liveAverageRepSeconds)}", color = Color(0xFF0F766E))
                             Text("Confidence  ${"%.2f".format(state.liveConfidence)}", color = Color(0xFF475569))
                         }
+                    }
+                    Card(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 16.dp),
+                        shape = RoundedCornerShape(99.dp),
+                        colors = CardDefaults.cardColors(containerColor = Color(0xE60F172A))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .background(liveStatusColor(state), RoundedCornerShape(99.dp))
+                            )
+                            Text(
+                                liveStatusLabel(state),
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                    Card(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = Color(0xE60F172A)),
+                        shape = RoundedCornerShape(18.dp)
+                    ) {
+                        Text(
+                            state.livePrompt,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                            color = Color.White,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 16.sp
+                        )
                     }
                 }
 
@@ -1062,14 +1341,15 @@ class MainActivity : ComponentActivity() {
                         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("Motion Curve", fontWeight = FontWeight.SemiBold, color = Color(0xFF111827))
                             LiveWorkoutChart(values = state.liveWaveform)
-                            Text(
-                                state.liveDebug.ifBlank { "Curve updates in realtime to show rhythm and motion quality." },
-                                color = Color(0xFF64748B),
-                                style = MaterialTheme.typography.bodySmall
-                            )
                         }
                     }
                 }
+                Text(
+                    "AI is tracking your movement on device. Keep your shoulders, hips and feet visible.",
+                    color = Color(0xFF64748B),
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(horizontal = 4.dp)
+                )
             }
         }
     }
@@ -1089,6 +1369,26 @@ class MainActivity : ComponentActivity() {
         ) {
             Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Text("AI Workout Report", fontWeight = FontWeight.ExtraBold, fontSize = 24.sp, color = Color(0xFF111827))
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF0F172A))
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Text("SESSION COMPLETE", color = Color(0xFFB8F2D0), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Text(
+                            reportHeadline(motionSummary?.repetitionCount ?: 0, metrics.averageRepSeconds),
+                            color = Color.White,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 20.sp
+                        )
+                        Text(
+                            "Analyzed on device with pose and motion signals",
+                            color = Color(0xFFCBD5E1),
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
                 Text(
                     analysis?.summaryTitle?.ifBlank { "This session has been analyzed. Review reps, duration, pace, calories and posture quality below." }
                         ?: "This session has been analyzed. Review reps, duration, pace, calories and posture quality below.",
@@ -1099,6 +1399,29 @@ class MainActivity : ComponentActivity() {
                     SmallMetricCard("Duration", WorkoutInsights.formatDuration(metrics.durationMs), Modifier.weight(1f))
                     SmallMetricCard("Pace", WorkoutInsights.formatPace(metrics.averageRepSeconds), Modifier.weight(1f))
                     SmallMetricCard("Calories", WorkoutInsights.formatCalories(metrics.calories), Modifier.weight(1f))
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    ReportHighlight(
+                        title = "Movement",
+                        value = if ((motionSummary?.repetitionCount ?: 0) > 0) "Completed" else "Needs review",
+                        color = if ((motionSummary?.repetitionCount ?: 0) > 0) Color(0xFF0F766E) else Color(0xFFB45309),
+                        modifier = Modifier.weight(1f)
+                    )
+                    ReportHighlight(
+                        title = "AI confidence",
+                        value = "${"%.0f".format((motionSummary?.confidence ?: 0f) * 100f)}%",
+                        color = Color(0xFF6D4CC3),
+                        modifier = Modifier.weight(1f)
+                    )
+                    ReportHighlight(
+                        title = "On-device",
+                        value = "Private",
+                        color = Color(0xFF1D4ED8),
+                        modifier = Modifier.weight(1f)
+                    )
                 }
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -1116,6 +1439,23 @@ class MainActivity : ComponentActivity() {
                             color = Color(0xFF6D4CC3)
                         )
                     }
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    PrimaryActionButton(
+                        label = "Share Result",
+                        enabled = uiState.posterBitmap != null && !uiState.loading,
+                        modifier = Modifier.weight(1f),
+                        onClick = { sharePosterImage() }
+                    )
+                    SecondaryActionButton(
+                        label = "Save Poster",
+                        enabled = uiState.posterBitmap != null && !uiState.loading,
+                        modifier = Modifier.weight(1f),
+                        onClick = { savePoster() }
+                    )
                 }
             }
         }
@@ -1267,6 +1607,65 @@ class MainActivity : ComponentActivity() {
                     Text("Raw JSON: ${analysis.rawJson}", color = Color(0xFF64748B))
                 }
             }
+        }
+    }
+
+    private fun livePromptFor(gateState: String, reason: String, reps: Int): String {
+        return when {
+            gateState == "invalid" -> reason.ifBlank { "Show more of your body to start counting" }
+            reps > 0 -> "Great rhythm. Keep your body straight"
+            reason.contains("ready", ignoreCase = true) -> "Ready. Start your first repetition"
+            reason.contains("down", ignoreCase = true) -> "Lower with control"
+            else -> "Keep your body straight and move steadily"
+        }
+    }
+
+    @Composable
+    private fun ReportHighlight(
+        title: String,
+        value: String,
+        color: Color,
+        modifier: Modifier = Modifier
+    ) {
+        Card(
+            modifier = modifier,
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = color.copy(alpha = 0.10f))
+        ) {
+            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(title, color = Color(0xFF64748B), style = MaterialTheme.typography.labelSmall)
+                Text(value, color = color, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            }
+        }
+    }
+
+    private fun liveStatusLabel(state: SportUiState): String {
+        return when {
+            state.liveRunning && state.liveRepCount >= state.targetReps -> "TARGET REACHED"
+            state.livePrompt.contains("more of your body", ignoreCase = true) -> "ADJUST POSITION"
+            state.livePrompt.contains("position", ignoreCase = true) -> "ADJUST POSITION"
+            state.liveRepCount > 0 -> "TRACKING"
+            state.liveConfidence >= 0.55f -> "READY"
+            else -> "ANALYZING"
+        }
+    }
+
+    private fun liveStatusColor(state: SportUiState): Color {
+        return when (liveStatusLabel(state)) {
+            "TRACKING" -> Color(0xFF4ADE80)
+            "TARGET REACHED" -> Color(0xFF34D399)
+            "READY" -> Color(0xFFFACC15)
+            "ADJUST POSITION" -> Color(0xFFF97316)
+            else -> Color(0xFF60A5FA)
+        }
+    }
+
+    private fun reportHeadline(reps: Int, paceSeconds: Float): String {
+        return when {
+            reps <= 0 -> "Ready for your next set"
+            paceSeconds in 0.1f..1.3f -> "Powerful set. Slow down for cleaner reps"
+            reps >= 10 -> "Strong set. You kept the momentum"
+            else -> "Great work. Your movement was captured"
         }
     }
 

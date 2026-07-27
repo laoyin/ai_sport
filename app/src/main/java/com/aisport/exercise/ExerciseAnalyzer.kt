@@ -90,7 +90,7 @@ object ExerciseAnalyzer {
             repetitionCount = if (inferred == "unknown") 0 else winner.reps,
             stageHint = if (inferred == "unknown") "已完成多帧检测，但动作类别仍不够稳定" else winner.stageHint,
             confidence = winner.confidence,
-            debug = "mode=$forcedSportType | squat=${"%.2f".format(squatStats.confidence)}/${squatStats.reps} | push=${"%.2f".format(pushupStats.confidence)}/${pushupStats.reps}",
+            debug = "mode=$forcedSportType | squat=${"%.2f".format(squatStats.confidence)}/${squatStats.reps} | push=${"%.2f".format(pushupStats.confidence)}/${pushupStats.reps} angle=${pushupStats.angleReps} signal=${pushupStats.signalReps}",
             sampleTimesMs = valid.map { it.timeMs },
             squatAngles = valid.map { it.squatAngle.safeAngle() },
             pushupAngles = valid.map { it.pushupAngle.safeAngle() },
@@ -105,7 +105,9 @@ object ExerciseAnalyzer {
         val confidence: Float,
         val stageHint: String,
         val signal: List<Float>,
-        val representativeAngle: Float
+        val representativeAngle: Float,
+        val angleReps: Int = 0,
+        val signalReps: Int = 0
     )
 
     private fun analyzeSquat(valid: List<ExerciseFrameSample>): ExerciseStats {
@@ -127,7 +129,10 @@ object ExerciseAnalyzer {
             upHoldFrames = 1,
             minGapFrames = 3
         )
-        val reps = maxOf(angleReps, signalReps)
+        // Two independent signals are useful for recovery, but max() turns a
+        // noisy signal into a false repetition. Be conservative when they
+        // disagree; use the larger value only when one detector has no signal.
+        val reps = conservativeRepCount(angleReps, signalReps)
         val minAngle = angles.minOrNull() ?: 180f
         val maxAngle = angles.maxOrNull() ?: 180f
         val amplitude = maxAngle - minAngle
@@ -151,7 +156,9 @@ object ExerciseAnalyzer {
             confidence = confidence,
             stageHint = stageHint,
             signal = bendSignal,
-            representativeAngle = minAngle
+            representativeAngle = minAngle,
+            angleReps = angleReps,
+            signalReps = signalReps
         )
     }
 
@@ -174,7 +181,7 @@ object ExerciseAnalyzer {
             upHoldFrames = 1,
             minGapFrames = 3
         )
-        val reps = maxOf(angleReps, signalReps)
+        val reps = conservativeRepCount(angleReps, signalReps)
         val minAngle = angles.minOrNull() ?: 180f
         val maxAngle = angles.maxOrNull() ?: 180f
         val amplitude = maxAngle - minAngle
@@ -202,7 +209,9 @@ object ExerciseAnalyzer {
             confidence = confidence,
             stageHint = stageHint,
             signal = bentArmSignal,
-            representativeAngle = minAngle
+            representativeAngle = minAngle,
+            angleReps = angleReps,
+            signalReps = signalReps
         )
     }
 
@@ -257,6 +266,14 @@ object ExerciseAnalyzer {
         }
 
         return reps
+    }
+
+    private fun conservativeRepCount(primary: Int, secondary: Int): Int {
+        return if (primary > 0 && secondary > 0) {
+            minOf(primary, secondary)
+        } else {
+            maxOf(primary, secondary)
+        }
     }
 
     private fun countByAdaptiveSignal(

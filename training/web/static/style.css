@@ -357,15 +357,21 @@ button.danger:hover { background: #3d1218; }
   gap: 6px;
 }
 
+.canvas-scroll {
+  overflow-x: auto;
+  overflow-y: hidden;
+  border-radius: 4px;
+}
+
 .timeline-wrap {
   position: relative;
+  display: inline-block;
+  min-width: 100%;
 }
 
 #timeline-canvas {
   display: block;
-  width: 100%;
-  max-width: 100%;
-  height: 40px;
+  height: 48px;
   background: var(--panel-2);
   border-radius: 4px;
   cursor: pointer;
@@ -373,6 +379,91 @@ button.danger:hover { background: #3d1218; }
 
 #timeline-canvas.editing {
   cursor: crosshair;
+}
+
+.timeline-tooltip {
+  position: absolute;
+  pointer-events: none;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 3px 7px;
+  font-size: 11px;
+  font-family: ui-monospace, "Cascadia Code", monospace;
+  color: var(--text);
+  white-space: nowrap;
+  z-index: 20;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
+}
+
+.selection-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.selection-row input[type="number"] {
+  width: 60px;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  padding: 2px 6px;
+  font-size: 12px;
+  font-family: ui-monospace, "Cascadia Code", monospace;
+}
+
+.selection-row input:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.sel-info {
+  color: var(--text-dim);
+  font-family: ui-monospace, "Cascadia Code", monospace;
+}
+
+button.mini {
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--panel-2);
+  color: var(--text-dim);
+  cursor: pointer;
+  font-size: 11px;
+}
+
+button.mini:hover:not(:disabled) { background: #30363d; }
+button.mini:disabled { opacity: 0.4; cursor: not-allowed; }
+
+.zoom-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+#zoom-slider {
+  width: 80px;
+  vertical-align: middle;
+}
+
+#zoom-value {
+  min-width: 24px;
+  font-family: ui-monospace, "Cascadia Code", monospace;
+}
+
+.angle-panel h3 .hint {
+  font-size: 10px;
+  color: var(--text-dim);
+  font-weight: normal;
+  text-transform: none;
+  letter-spacing: 0;
+  margin-left: 8px;
 }
 
 .stage-picker {

@@ -58,14 +58,25 @@ def load_checkpoint(path: str | Path, seq_len: int) -> ConvTinyTransformer:
 
 def count_from_stage_labels(labels: List[str]) -> int:
     reps = 0
-    in_down = False
+    has_reached_down = False
+    down_streak = 0
+    up_streak = 0
     for label in labels:
         if label == "down":
-            if not in_down:
+            down_streak += 1
+            up_streak = 0
+            if down_streak >= 1:
+                has_reached_down = True
+        elif label == "up":
+            up_streak += 1
+            down_streak = 0
+            if has_reached_down and up_streak >= 1:
                 reps += 1
-                in_down = True
+                has_reached_down = False
+                up_streak = 0
         else:
-            in_down = False
+            down_streak = 0
+            up_streak = 0
     return reps
 
 
@@ -85,6 +96,7 @@ def infer_video(
 
     stage_votes: List[Counter[str]] = [Counter() for _ in frames]
     action_votes: Counter[str] = Counter()
+    active_stage_windows = 0
 
     with torch.no_grad():
         for start in range(0, len(frames) - seq_len + 1, stride):
@@ -98,16 +110,33 @@ def infer_video(
             action_votes[action_name] += 1
 
             stage_ids = outputs["stage_logits"].argmax(dim=-1).squeeze(0).tolist()
+            window_stages = [ID_TO_STAGE.get(int(stage_id), "background") for stage_id in stage_ids]
+            if sum(stage in {"up", "down", "transition"} for stage in window_stages) >= max(4, seq_len // 8):
+                active_stage_windows += 1
             for offset, stage_id in enumerate(stage_ids):
                 frame_index = start + offset
                 stage_name = ID_TO_STAGE.get(int(stage_id), "background")
                 stage_votes[frame_index][stage_name] += 1
 
-    pred_action = action_votes.most_common(1)[0][0] if action_votes else "background"
     pred_stages = [
         votes.most_common(1)[0][0] if votes else "background"
         for votes in stage_votes
     ]
+    active_stage_frames = sum(stage in {"up", "down", "transition"} for stage in pred_stages)
+    push_up_votes = action_votes["push_up"]
+    sit_up_votes = action_votes["sit_up"]
+    # Idle frames can dominate a video. Use sustained action/stage evidence,
+    # rather than the global majority action, to decide whether to count reps.
+    if (
+        push_up_votes >= 2
+        or active_stage_windows >= 2
+        or active_stage_frames >= max(8, len(frames) // 50)
+    ):
+        pred_action = "push_up"
+    elif sit_up_votes >= 2:
+        pred_action = "sit_up"
+    else:
+        pred_action = "background"
     pred_count = count_from_stage_labels(pred_stages) if pred_action == "push_up" else 0
 
     true_action_votes = Counter(frame.sport_type for frame in frames if frame.sport_type)
@@ -120,6 +149,9 @@ def infer_video(
         "pred_action": pred_action,
         "pred_count": pred_count,
         "pred_stage_counts": dict(Counter(pred_stages)),
+        "action_votes": dict(action_votes),
+        "active_stage_windows": active_stage_windows,
+        "active_stage_frames": active_stage_frames,
         "true_action": true_action,
         "true_count_from_labels": count_from_stage_labels(true_stages) if true_action == "push_up" else 0,
     }
