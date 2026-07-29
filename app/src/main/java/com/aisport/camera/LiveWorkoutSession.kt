@@ -316,6 +316,19 @@ class LiveWorkoutSession(
             RepCounterInference.inferMotionSummary(summaryInput, repCounter, forcedSportType)
         }
         latestSummary = if (shouldGatePushUp()) finalizePushUpSummary(rawSummary) else rawSummary
+        if (forcedSportType == "auto") {
+            // Keep the report consistent with the number shown during this
+            // session. The full-sequence vote is retained in debug, but it is
+            // a different aggregation path and must not replace live count.
+            val liveCount = max(liveModelCount, livePushUpCount)
+            if (liveCount > 0) {
+                latestSummary = latestSummary.copy(
+                    inferredSportType = "push_up",
+                    repetitionCount = liveCount,
+                    debug = "${latestSummary.debug} | unified_live_count=$liveCount"
+                )
+            }
+        }
         recordLog(
             "session_finish samples=${samples.size} motion=${motionSamples.size} " +
                 "final_count=${latestSummary.repetitionCount} " +

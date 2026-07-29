@@ -226,19 +226,27 @@ object RepCounterInference {
         if (!preferModel) {
             return ruleSummary.copy(debug = "${ruleSummary.debug} | ${modelSummary.debug}")
         }
-        return ruleSummary.copy(
-            inferredSportType = if (modelSummary.inferredSportType != "unknown") modelSummary.inferredSportType else ruleSummary.inferredSportType,
-            // The model needs a complete rolling window and can temporarily report
-            // zero while the rule signal has already confirmed a repetition.
-            // Keep the immediate feedback responsive and let the model correct it
-            // once enough stage votes are available.
-            repetitionCount = conservativeRepCount(
+        val fusedCount = when {
+            // Keep the online MNN count and the final report consistent when
+            // the temporal model is confident. The previous min(rule, model)
+            // fusion caused a correct live count to be reduced at Stop.
+            modelSummary.inferredSportType == "push_up" && modelSummary.confidence >= 0.85f -> {
+                modelSummary.repetitionCount
+            }
+            modelSummary.repetitionCount > 0 && ruleSummary.repetitionCount == 0 -> {
+                modelSummary.repetitionCount
+            }
+            else -> conservativeRepCount(
                 ruleSummary.repetitionCount,
                 modelSummary.repetitionCount
-            ),
+            )
+        }
+        return ruleSummary.copy(
+            inferredSportType = if (modelSummary.inferredSportType != "unknown") modelSummary.inferredSportType else ruleSummary.inferredSportType,
+            repetitionCount = fusedCount,
             stageHint = modelSummary.stageHint,
             confidence = max(ruleSummary.confidence, modelSummary.confidence),
-            debug = "${ruleSummary.debug} | ${modelSummary.debug}",
+            debug = "${ruleSummary.debug} | ${modelSummary.debug} | fused_count=$fusedCount",
             activeSignal = if (modelSummary.activeSignal.isNotEmpty()) modelSummary.activeSignal else ruleSummary.activeSignal
         )
     }

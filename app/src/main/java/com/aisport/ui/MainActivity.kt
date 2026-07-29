@@ -52,6 +52,8 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -60,6 +62,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -93,7 +96,13 @@ import com.aisport.video.VideoMotionSummary
 import com.aisport.vision.SportAnalysis
 import com.aisport.vision.SportAnalyzer
 import com.aisport.workout.WorkoutInsights
+import com.aisport.workout.WorkoutHistoryState
+import com.aisport.workout.WorkoutHistoryStore
+import com.aisport.workout.WorkoutRecord
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import kotlin.concurrent.thread
@@ -132,8 +141,25 @@ data class SportUiState(
     val liveAverageRepSeconds: Float = 0f,
     val liveOverlayBitmap: Bitmap? = null,
     val liveSourceWidth: Int = 1,
-    val liveSourceHeight: Int = 1
+    val liveSourceHeight: Int = 1,
+    val workoutHistory: WorkoutHistoryState = WorkoutHistoryState(),
+    val developerMode: Boolean = false,
+    val languageCode: String = "en"
 )
+
+private data class MovementQuality(
+    val score: Int,
+    val label: String,
+    val color: Color,
+    val coaching: String
+)
+
+private enum class AppSection(val titleKey: String, val symbol: String) {
+    HOME("nav_home", "●"),
+    WORKOUT("nav_workout", "◎"),
+    REPORT("nav_report", "◇"),
+    TOOLS("nav_tools", "□")
+}
 
 data class DiagnosticFramePreview(
     val key: String,
@@ -151,6 +177,8 @@ class MainActivity : ComponentActivity() {
     private lateinit var sportAnalyzer: SportAnalyzer
     private lateinit var poseEstimator: NativePoseEstimator
     private lateinit var repCounter: NativeRepCounter
+    private lateinit var workoutHistoryStore: WorkoutHistoryStore
+    private lateinit var localizer: AppLocalizer
 
     private val cameraExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private var cameraProvider: ProcessCameraProvider? = null
@@ -206,8 +234,23 @@ class MainActivity : ComponentActivity() {
         sportAnalyzer = SportAnalyzer(cacheDir, mnnEngine)
         poseEstimator = NativePoseEstimator(this)
         repCounter = NativeRepCounter(this)
+        workoutHistoryStore = WorkoutHistoryStore(this)
+        localizer = AppLocalizer(this)
+        uiState = uiState.copy(
+            workoutHistory = workoutHistoryStore.load(),
+            languageCode = localizer.languageCode
+        )
         bootstrapModel()
         setContent { AiSportScreen() }
+    }
+
+    private fun t(key: String, fallback: String = key): String = localizer.text(key, fallback)
+
+    private fun tf(key: String, vararg values: Any): String = localizer.format(key, *values)
+
+    private fun changeLanguage(code: String) {
+        localizer.setLanguage(code)
+        uiState = uiState.copy(languageCode = localizer.languageCode)
     }
 
     override fun onDestroy() {
@@ -408,6 +451,24 @@ class MainActivity : ComponentActivity() {
             selectedPoseEstimate,
             selectedLabel
         )
+        val workoutMetrics = WorkoutInsights.buildSummary(
+            motionSummary = snapshot.motionSummary,
+            samples = snapshot.frameSamples,
+            poseQuality = selectedPoseEstimate.qualityHint
+        )
+        val history = if (snapshot.motionSummary.repetitionCount > 0) {
+            workoutHistoryStore.add(
+                WorkoutRecord(
+                    timestampMs = System.currentTimeMillis(),
+                    sportType = snapshot.motionSummary.inferredSportType,
+                    repetitions = snapshot.motionSummary.repetitionCount,
+                    durationMs = workoutMetrics.durationMs,
+                    calories = workoutMetrics.calories
+                )
+            )
+        } else {
+            workoutHistoryStore.load()
+        }
         uiState = uiState.copy(
             liveMode = false,
             liveRunning = false,
@@ -424,7 +485,8 @@ class MainActivity : ComponentActivity() {
             lastSavedUri = null,
             sourceLabel = selectedLabel,
             selectedFrameKey = defaultPreview?.key,
-            status = "Live workout finished, generating report"
+            status = "Live workout finished, generating report",
+            workoutHistory = history
         )
         pendingLiveExport = snapshot to selectedLabel
         flushPendingLiveExportIfReady()
@@ -794,16 +856,48 @@ class MainActivity : ComponentActivity() {
     @OptIn(ExperimentalMaterial3Api::class)
     @Composable
     private fun AiSportScreen() {
+        var selectedSectionName by rememberSaveable { mutableStateOf(AppSection.HOME.name) }
+        val selectedSection = AppSection.valueOf(selectedSectionName)
         MaterialTheme {
             Scaffold(
                 topBar = {
                     TopAppBar(
-                        title = { Text("AI Sport", fontWeight = FontWeight.Bold) },
+                        title = {
+                            Column {
+                                Text("AI Sport", fontWeight = FontWeight.ExtraBold)
+                                Text(
+                                    if (uiState.liveRunning) "LIVE SESSION" else t(selectedSection.titleKey),
+                                    color = Color(0xFF64748B),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        },
                         colors = TopAppBarDefaults.topAppBarColors(
                             containerColor = Color(0xFFF6F1E7),
                             titleContentColor = Color(0xFF111827)
                         )
                     )
+                },
+                bottomBar = {
+                    NavigationBar(containerColor = Color(0xFFFFFCF6)) {
+                        AppSection.entries.forEach { section ->
+                            NavigationBarItem(
+                                selected = selectedSection == section,
+                                onClick = { selectedSectionName = section.name },
+                                icon = {
+                                    Text(
+                                        section.symbol,
+                                        fontSize = 20.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                },
+                                label = {
+                                    Text(t(section.titleKey), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            )
+                        }
+                    }
                 },
                 containerColor = Color(0xFFF7F3EA)
             ) { paddingValues ->
@@ -837,31 +931,95 @@ class MainActivity : ComponentActivity() {
                             )
                         }
                     } else {
-                        HeroHeader(uiState)
-                        Column(
-                            modifier = Modifier.padding(horizontal = 16.dp),
-                            verticalArrangement = Arrangement.spacedBy(16.dp)
-                        ) {
-                            StatusCard(uiState)
-                            ActionArea()
-                        }
-                        if (uiState.motionSummary != null || uiState.analysis != null) {
-                            WorkoutReportCard(
-                                analysis = uiState.analysis,
-                                motionSummary = uiState.motionSummary,
-                                samples = uiState.frameSamples,
-                                fallbackQuality = uiState.poseEstimate?.qualityHint
-                            )
-                        }
-                            PreviewCard("Source frame", uiState.selectedBitmap)
-                            PreviewCard("Pose overlay", uiState.diagnosticBitmap)
-                            PreviewCard("Motion timeline", uiState.timelineBitmap)
-                            PreviewCard("Workout poster", uiState.posterBitmap)
-                            SampledFrameGallery(uiState.sampledDiagnosticFrames, uiState.selectedFrameKey) { frame ->
-                                selectCandidateFrame(frame)
+                        when (selectedSection) {
+                            AppSection.HOME -> {
+                                HeroHeader(uiState)
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                                ) {
+                                    TodayCoachPlanCard(
+                                        history = uiState.workoutHistory,
+                                        targetReps = uiState.targetReps
+                                    )
+                                    MonthlyPlanCard(uiState.workoutHistory) { goal ->
+                                        uiState = uiState.copy(
+                                            workoutHistory = workoutHistoryStore.setMonthlyGoal(goal),
+                                            status = "Monthly goal set to $goal sessions"
+                                        )
+                                    }
+                                    WeeklyCheckInCard(uiState.workoutHistory)
+                                    HomeQuickStart(
+                                        onStartWorkout = {
+                                            selectedSectionName = AppSection.WORKOUT.name
+                                            ensureCameraPermissionAndStart()
+                                        },
+                                        onOpenTools = { selectedSectionName = AppSection.TOOLS.name },
+                                        onOpenReport = { selectedSectionName = AppSection.REPORT.name }
+                                    )
+                                    WorkoutHistoryCard(uiState.workoutHistory)
+                                    StatusCard(uiState)
+                                }
                             }
-                            AnalysisCard(uiState.analysis, uiState.lastSavedUri)
+                            AppSection.WORKOUT -> {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                                ) {
+                                    TrainingStartGuide()
+                                    WorkoutSetupCard(
+                                        onStartWorkout = { ensureCameraPermissionAndStart() }
+                                    )
+                                    WorkoutReadinessCard(uiState)
+                                }
+                            }
+                            AppSection.REPORT -> {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                                ) {
+                                    if (uiState.motionSummary != null || uiState.analysis != null) {
+                                        WorkoutReportCard(
+                                            analysis = uiState.analysis,
+                                            motionSummary = uiState.motionSummary,
+                                            samples = uiState.frameSamples,
+                                            fallbackQuality = uiState.poseEstimate?.qualityHint
+                                        )
+                                    } else {
+                                        EmptyReportCard()
+                                    }
+                                    if (uiState.motionSummary != null || uiState.analysis != null) {
+                                        PreviewCard("Best action moment", uiState.selectedBitmap)
+                                        PreviewCard("Workout poster", uiState.posterBitmap)
+                                        PreviewCard("Motion timeline", uiState.timelineBitmap)
+                                    }
+                                }
+                            }
+                            AppSection.TOOLS -> {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                                ) {
+                                    ProductToolsCard()
+                                    DeveloperModeCard(
+                                        enabled = uiState.developerMode,
+                                        onToggle = {
+                                            uiState = uiState.copy(developerMode = !uiState.developerMode)
+                                        }
+                                    )
+                                    if (uiState.developerMode) {
+                                        ActionArea()
+                                        PreviewCard("Source frame", uiState.selectedBitmap)
+                                        PreviewCard("Pose overlay", uiState.diagnosticBitmap)
+                                        SampledFrameGallery(uiState.sampledDiagnosticFrames, uiState.selectedFrameKey) { frame ->
+                                            selectCandidateFrame(frame)
+                                        }
+                                        AnalysisCard(uiState.analysis, uiState.lastSavedUri)
+                                    }
+                                }
+                            }
                         }
+                    }
                     Spacer(modifier = Modifier.height(8.dp))
                 }
             }
@@ -894,13 +1052,13 @@ class MainActivity : ComponentActivity() {
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     Text(
-                        "AI SPORT COACH",
+                        t("hero_kicker"),
                         color = Color.White.copy(alpha = 0.74f),
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 12.sp
                     )
                     Text(
-                        if (state.liveRunning) "Live workout in progress with realtime rep counting" else "Start camera workout or import photo and video for AI report",
+                        if (state.liveRunning) t("hero_live") else t("hero_idle"),
                         color = Color.White,
                         fontWeight = FontWeight.ExtraBold,
                         fontSize = 30.sp,
@@ -910,14 +1068,14 @@ class MainActivity : ComponentActivity() {
                         if (state.liveRunning) {
                             "${sportTypeLabel(state.liveSportType)} ? ${state.liveRepCount} reps ? ${WorkoutInsights.formatCalories(state.liveCalories)}"
                         } else {
-                            "Realtime tracking, candidate frame switch, AI report and annotation export"
+                            t("hero_subtitle")
                         },
                         color = Color(0xFFDCE6E0),
                         fontSize = 15.sp
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        HeroBadge(if (state.modelReady) "Model ready" else "Model missing")
-                        HeroBadge(if (state.liveRunning) "Live running" else "Idle")
+                        HeroBadge(if (state.modelReady) t("hero_model_ready") else t("hero_model_missing"))
+                        HeroBadge(if (state.liveRunning) t("hero_live_running") else t("hero_idle_badge"))
                     }
                 }
             }
@@ -951,19 +1109,22 @@ class MainActivity : ComponentActivity() {
                 modifier = Modifier.padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Text("Current Status", fontWeight = FontWeight.ExtraBold, color = Color(0xFF111827), fontSize = 22.sp)
+                Text(t("status_title"), fontWeight = FontWeight.ExtraBold, color = Color(0xFF111827), fontSize = 22.sp)
                 Text(state.status, color = Color(0xFF475569), lineHeight = 22.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                    SmallMetricCard("Model", if (state.modelReady) "Ready" else "Missing", Modifier.weight(1f))
-                    SmallMetricCard("Mode", analysisModeLabel(state.analysisMode), Modifier.weight(1f))
-                    SmallMetricCard("Report", if (state.posterBitmap != null) "Ready" else "Pending", Modifier.weight(1f))
+                    SmallMetricCard(t("status_coach"), if (state.modelReady) t("status_ready") else t("status_starting"), Modifier.weight(1f))
+                    SmallMetricCard(t("status_today"), tf("status_reps", state.workoutHistory.todayRepetitions), Modifier.weight(1f))
+                    SmallMetricCard(t("status_streak"), tf("status_days", state.workoutHistory.currentStreakDays), Modifier.weight(1f))
                 }
-                Text("Source: ${state.sourceLabel}", color = Color(0xFF334155))
-                state.poseEstimate?.let {
-                    Text(
-                        "Pose: ${it.engineName} ? score=${"%.2f".format(it.score)} ? ${it.qualityHint}",
-                        color = Color(0xFF6D4CC3)
-                    )
+                Text(t("privacy"), color = Color(0xFF0F766E))
+                if (state.developerMode) {
+                    Text("Source: ${state.sourceLabel}", color = Color(0xFF334155))
+                    state.poseEstimate?.let {
+                        Text(
+                            "Pose: ${it.engineName} ? score=${"%.2f".format(it.score)} ? ${it.qualityHint}",
+                            color = Color(0xFF6D4CC3)
+                        )
+                    }
                 }
                 if (state.loading) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -972,6 +1133,375 @@ class MainActivity : ComponentActivity() {
                         Text("Processing frame and pose...", color = Color(0xFF475569))
                     }
                 }
+            }
+        }
+    }
+
+    @Composable
+    private fun HomeQuickStart(
+        onStartWorkout: () -> Unit,
+        onOpenTools: () -> Unit,
+        onOpenReport: () -> Unit
+    ) {
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            shape = RoundedCornerShape(28.dp),
+            colors = CardDefaults.cardColors(containerColor = Color.White)
+        ) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Text(t("home_start_title"), fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFF111827))
+                Text(t("home_start_body"), color = Color(0xFF64748B))
+                PrimaryActionButton(
+                    label = t("home_start_live"),
+                    enabled = uiState.modelReady,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onStartWorkout
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+                    SecondaryActionButton(t("home_import"), true, Modifier.weight(1f), onOpenTools)
+                    SecondaryActionButton(t("home_report"), true, Modifier.weight(1f), onOpenReport)
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun TodayCoachPlanCard(history: WorkoutHistoryState, targetReps: Int) {
+        val completed = history.todayCompleted > 0
+        val title = if (completed) t("today_complete") else t("today_plan")
+        val message = if (completed) {
+            tf("today_complete_message", history.todayRepetitions, targetReps)
+        } else {
+            tf("today_plan_message", targetReps)
+        }
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(28.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = if (completed) Color(0xFFE8F7EE) else Color(0xFFFFF7E8)
+            )
+        ) {
+            Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    if (completed) t("today_complete_kicker") else t("today_kicker"),
+                    color = if (completed) Color(0xFF15803D) else Color(0xFFB45309),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(title, color = Color(0xFF111827), fontSize = 23.sp, fontWeight = FontWeight.ExtraBold)
+                Text(message, color = Color(0xFF475569), lineHeight = 21.sp)
+                Text(
+                    if (completed) tf("today_streak", history.currentStreakDays) else t("today_tip"),
+                    color = Color(0xFF0F766E),
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.sp
+                )
+            }
+        }
+    }
+
+    @Composable
+    private fun WeeklyCheckInCard(history: WorkoutHistoryState) {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(28.dp),
+            colors = CardDefaults.cardColors(containerColor = Color.White)
+        ) {
+            Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Text(t("week_title"), color = Color(0xFF111827), fontSize = 21.sp, fontWeight = FontWeight.ExtraBold)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    history.weekDays.forEach { day ->
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(t("week_${day.label}"), color = Color(0xFF94A3B8), fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .background(
+                                        if (day.completed) Color(0xFF24A77A) else Color(0xFFF1F5F9),
+                                        RoundedCornerShape(12.dp)
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    if (day.completed) "OK" else day.dayOfMonth.toString(),
+                                    color = if (day.completed) Color.White else Color(0xFF64748B),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+                Text(
+                    t("week_description"),
+                    color = Color(0xFF64748B),
+                    fontSize = 12.sp
+                )
+            }
+        }
+    }
+
+    @Composable
+    private fun ProductToolsCard() {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(28.dp),
+            colors = CardDefaults.cardColors(containerColor = Color.White)
+        ) {
+            Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Text("Analyze a workout", color = Color(0xFF111827), fontSize = 23.sp, fontWeight = FontWeight.ExtraBold)
+                Text("Import a workout image or video. AI will create a private on-device report.", color = Color(0xFF64748B))
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+                    PrimaryActionButton("Choose video", true, Modifier.weight(1f)) {
+                        pickVideoLauncher.launch("video/*")
+                    }
+                    SecondaryActionButton("Choose image", true, Modifier.weight(1f)) {
+                        pickImageLauncher.launch("image/*")
+                    }
+                }
+                if (uiState.selectedBitmap != null) {
+                    PrimaryActionButton(
+                        label = "Generate AI report",
+                        enabled = uiState.modelReady && !uiState.loading,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { analyzeAndGeneratePoster() }
+                    )
+                }
+                Text("Privacy: pose analysis runs locally on this phone. Your video is not uploaded.", color = Color(0xFF0F766E), fontSize = 12.sp)
+                Text(t("language"), color = Color(0xFF111827), fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    ModeChip(t("language_english"), uiState.languageCode == "en", Modifier.weight(1f)) {
+                        changeLanguage("en")
+                    }
+                    ModeChip(t("language_chinese"), uiState.languageCode == "zh", Modifier.weight(1f)) {
+                        changeLanguage("zh")
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun DeveloperModeCard(enabled: Boolean, onToggle: () -> Unit) {
+        OutlinedButton(
+            onClick = onToggle,
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp)
+        ) {
+            Text(if (enabled) "Hide developer tools" else "Developer tools", fontWeight = FontWeight.SemiBold)
+        }
+    }
+
+    @Composable
+    private fun MonthlyPlanCard(history: WorkoutHistoryState, onGoalChanged: (Int) -> Unit) {
+        val progress = (history.monthlyCompleted.toFloat() / history.monthlyGoal).coerceIn(0f, 1f)
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            shape = RoundedCornerShape(28.dp),
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF10243C))
+        ) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(t("month_title"), color = Color(0xFFB7D8D1), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.fillMaxWidth()) {
+                    Text("${history.monthlyCompleted}", color = Color.White, fontSize = 42.sp, fontWeight = FontWeight.ExtraBold)
+                    Text(
+                        tf("month_sessions", history.monthlyGoal),
+                        color = Color(0xFFDCE7E5),
+                        modifier = Modifier.padding(start = 8.dp, bottom = 8.dp),
+                        fontSize = 15.sp
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(9.dp)
+                        .background(Color.White.copy(alpha = 0.18f), RoundedCornerShape(20.dp))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(progress)
+                            .height(9.dp)
+                            .background(Color(0xFF4FD1A1), RoundedCornerShape(20.dp))
+                    )
+                }
+                Text(
+                    tf("month_progress", history.activeDaysThisMonth, history.currentStreakDays),
+                    color = Color(0xFFB7D8D1),
+                    fontSize = 14.sp
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    listOf(8, 12, 16).forEach { goal ->
+                        ModeChip("$goal", history.monthlyGoal == goal, Modifier.weight(1f)) {
+                            onGoalChanged(goal)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun WorkoutHistoryCard(history: WorkoutHistoryState) {
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            shape = RoundedCornerShape(28.dp),
+            colors = CardDefaults.cardColors(containerColor = Color.White)
+        ) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(t("history_title"), fontSize = 21.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFF111827))
+                if (history.recentRecords.isEmpty()) {
+                    Text(t("history_empty"), color = Color(0xFF64748B))
+                } else {
+                    history.recentRecords.forEach { record ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    sportTypeLabel(record.sportType),
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF1E293B)
+                                )
+                                Text(
+                                    SimpleDateFormat("MM/dd HH:mm", Locale.getDefault()).format(Date(record.timestampMs)),
+                                    color = Color(0xFF94A3B8),
+                                    fontSize = 12.sp
+                                )
+                            }
+                            Text(
+                                tf("history_record", record.repetitions, WorkoutInsights.formatCalories(record.calories)),
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFF277A67),
+                                fontSize = 13.sp
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun WorkoutSetupCard(onStartWorkout: () -> Unit) {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(28.dp),
+            colors = CardDefaults.cardColors(containerColor = Color.White)
+        ) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Text(t("workout_title"), fontWeight = FontWeight.ExtraBold, color = Color(0xFF111827), fontSize = 26.sp)
+                Text(t("workout_setup"), color = Color(0xFF64748B))
+                Text(t("workout_target"), fontWeight = FontWeight.Bold, color = Color(0xFF111827))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    listOf(5, 10, 20).forEach { target ->
+                        ModeChip(tf("workout_reps", target), uiState.targetReps == target, Modifier.weight(1f)) {
+                            uiState = uiState.copy(targetReps = target, status = tf("workout_goal_set", target))
+                        }
+                    }
+                }
+                Text(t("workout_action"), fontWeight = FontWeight.Bold, color = Color(0xFF111827))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    ModeChip(t("workout_auto"), uiState.analysisMode == "auto", Modifier.weight(1f)) {
+                        uiState = uiState.copy(analysisMode = "auto")
+                    }
+                    ModeChip(t("workout_pushup"), uiState.analysisMode == "push_up", Modifier.weight(1f)) {
+                        uiState = uiState.copy(analysisMode = "push_up")
+                    }
+                }
+                PrimaryActionButton(
+                    label = tf("workout_start", uiState.targetReps),
+                    enabled = uiState.modelReady && !uiState.liveRunning,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onStartWorkout
+                )
+            }
+        }
+    }
+
+    @Composable
+    private fun TrainingStartGuide() {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(28.dp),
+            colors = CardDefaults.cardColors(containerColor = Color(0xFFEEF4FF))
+        ) {
+            Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("Before you start", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFF111827))
+                TrainingGuideStep("1", "Place phone sideways", "Set it at body height, about 1.5-2 m away.")
+                TrainingGuideStep("2", "Keep your full body visible", "Show shoulders, elbows, wrists, hips and feet.")
+                TrainingGuideStep("3", "Follow the 3-second countdown", "AI starts counting after your pose is ready.")
+            }
+        }
+    }
+
+    @Composable
+    private fun TrainingGuideStep(number: String, title: String, detail: String) {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .background(Color(0xFF1D4ED8), RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(number, color = Color.White, fontWeight = FontWeight.ExtraBold)
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(title, color = Color(0xFF1E293B), fontWeight = FontWeight.Bold)
+                Text(detail, color = Color(0xFF64748B), fontSize = 12.sp)
+            }
+        }
+    }
+
+    @Composable
+    private fun WorkoutReadinessCard(state: SportUiState) {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(24.dp),
+            colors = CardDefaults.cardColors(containerColor = Color(0xFFEEF6F1))
+        ) {
+            Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(t("ready_title"), fontWeight = FontWeight.Bold, color = Color(0xFF14532D))
+                Text(
+                    if (state.modelReady) t("ready_body") else t("ready_loading"),
+                    color = Color(0xFF355B47)
+                )
+            }
+        }
+    }
+
+    @Composable
+    private fun EmptyReportCard() {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(28.dp),
+            colors = CardDefaults.cardColors(containerColor = Color.White)
+        ) {
+            Column(modifier = Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(t("report_empty_title"), fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFF111827))
+                Text(t("report_empty_body"), color = Color(0xFF64748B))
             }
         }
     }
@@ -1156,6 +1686,12 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun LiveWorkoutCard(state: SportUiState) {
+        val quality = movementQuality(
+            confidence = state.liveConfidence,
+            poseQuality = state.poseEstimate?.qualityHint,
+            averageRepSeconds = state.liveAverageRepSeconds,
+            repetitions = state.liveRepCount
+        )
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(28.dp),
@@ -1231,7 +1767,8 @@ class MainActivity : ComponentActivity() {
                     Card(
                         modifier = Modifier
                             .align(Alignment.TopStart)
-                            .padding(16.dp),
+                            .padding(16.dp)
+                            .width(128.dp),
                         colors = CardDefaults.cardColors(containerColor = Color(0xCC0F172A))
                     ) {
                         Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
@@ -1257,39 +1794,29 @@ class MainActivity : ComponentActivity() {
                     Card(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
-                            .padding(16.dp),
+                            .padding(16.dp)
+                            .width(190.dp),
                         colors = CardDefaults.cardColors(containerColor = Color(0xF7FFFFFF))
                     ) {
                         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .background(liveStatusColor(state), RoundedCornerShape(99.dp))
+                                )
+                                Text(
+                                    liveStatusLabel(state),
+                                    color = liveStatusColor(state),
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.sp
+                                )
+                            }
                             Text("Duration  ${WorkoutInsights.formatDuration(state.liveElapsedMs)}", color = Color(0xFF0F172A))
                             Text("Calories  ${WorkoutInsights.formatCalories(state.liveCalories)}", color = Color(0xFFB45309))
                             Text("Pace  ${WorkoutInsights.formatPace(state.liveAverageRepSeconds)}", color = Color(0xFF0F766E))
-                            Text("Confidence  ${"%.2f".format(state.liveConfidence)}", color = Color(0xFF475569))
-                        }
-                    }
-                    Card(
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(top = 16.dp),
-                        shape = RoundedCornerShape(99.dp),
-                        colors = CardDefaults.cardColors(containerColor = Color(0xE60F172A))
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .background(liveStatusColor(state), RoundedCornerShape(99.dp))
-                            )
-                            Text(
-                                liveStatusLabel(state),
-                                color = Color.White,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 12.sp
-                            )
+                            Text("Form  ${quality.score}", color = quality.color, fontWeight = FontWeight.Bold)
+                            Text(quality.label, color = Color(0xFF64748B), fontSize = 12.sp)
                         }
                     }
                     Card(
@@ -1345,7 +1872,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 Text(
-                    "AI is tracking your movement on device. Keep your shoulders, hips and feet visible.",
+                    "${quality.coaching} Analysis stays on this phone; your video is never uploaded.",
                     color = Color(0xFF64748B),
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.padding(horizontal = 4.dp)
@@ -1362,13 +1889,19 @@ class MainActivity : ComponentActivity() {
         fallbackQuality: String?
     ) {
         val metrics = WorkoutInsights.buildSummary(motionSummary, samples, fallbackQuality, analysis?.sportType)
+        val quality = movementQuality(
+            confidence = motionSummary?.confidence ?: 0f,
+            poseQuality = analysis?.poseQuality ?: fallbackQuality,
+            averageRepSeconds = metrics.averageRepSeconds,
+            repetitions = motionSummary?.repetitionCount ?: 0
+        )
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(28.dp),
             colors = CardDefaults.cardColors(containerColor = Color.White)
         ) {
             Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Text("AI Workout Report", fontWeight = FontWeight.ExtraBold, fontSize = 24.sp, color = Color(0xFF111827))
+                Text("Your achievement", fontWeight = FontWeight.ExtraBold, fontSize = 24.sp, color = Color(0xFF111827))
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(20.dp),
@@ -1411,9 +1944,9 @@ class MainActivity : ComponentActivity() {
                         modifier = Modifier.weight(1f)
                     )
                     ReportHighlight(
-                        title = "AI confidence",
-                        value = "${"%.0f".format((motionSummary?.confidence ?: 0f) * 100f)}%",
-                        color = Color(0xFF6D4CC3),
+                        title = "Movement quality",
+                        value = "${quality.score} / ${quality.label}",
+                        color = quality.color,
                         modifier = Modifier.weight(1f)
                     )
                     ReportHighlight(
@@ -1434,29 +1967,19 @@ class MainActivity : ComponentActivity() {
                             analysis?.postureAdvice?.ifBlank { metrics.advice } ?: metrics.advice,
                             color = Color(0xFF475569)
                         )
+                        Text(quality.coaching, color = quality.color, fontWeight = FontWeight.SemiBold)
                         Text(
                             "Best shot: ${analysis?.bestShotLabel?.ifBlank { metrics.bestShotLabel } ?: metrics.bestShotLabel}",
                             color = Color(0xFF6D4CC3)
                         )
                     }
                 }
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    PrimaryActionButton(
-                        label = "Share Result",
-                        enabled = uiState.posterBitmap != null && !uiState.loading,
-                        modifier = Modifier.weight(1f),
-                        onClick = { sharePosterImage() }
-                    )
-                    SecondaryActionButton(
-                        label = "Save Poster",
-                        enabled = uiState.posterBitmap != null && !uiState.loading,
-                        modifier = Modifier.weight(1f),
-                        onClick = { savePoster() }
-                    )
-                }
+                PrimaryActionButton(
+                    label = "Share my achievement",
+                    enabled = uiState.posterBitmap != null && !uiState.loading,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { sharePosterImage() }
+                )
             }
         }
     }
@@ -1617,6 +2140,36 @@ class MainActivity : ComponentActivity() {
             reason.contains("ready", ignoreCase = true) -> "Ready. Start your first repetition"
             reason.contains("down", ignoreCase = true) -> "Lower with control"
             else -> "Keep your body straight and move steadily"
+        }
+    }
+
+    private fun movementQuality(
+        confidence: Float,
+        poseQuality: String?,
+        averageRepSeconds: Float,
+        repetitions: Int
+    ): MovementQuality {
+        val poseBonus = when (poseQuality?.lowercase(Locale.ROOT)) {
+            "excellent" -> 28
+            "good" -> 20
+            "fair" -> 12
+            "needs_attention" -> 4
+            else -> 7
+        }
+        val rhythmBonus = when {
+            repetitions <= 0 -> 0
+            averageRepSeconds in 1.5f..6.5f -> 15
+            averageRepSeconds in 0.8f..9f -> 7
+            else -> 2
+        }
+        var score = 35 + poseBonus + rhythmBonus + (confidence.coerceIn(0f, 1f) * 18f).toInt()
+        if (repetitions <= 0) score = minOf(score, 59)
+        score = score.coerceIn(0, 100)
+        return when {
+            score >= 85 -> MovementQuality(score, "Excellent", Color(0xFF15803D), "Excellent form. Keep your current rhythm.")
+            score >= 70 -> MovementQuality(score, "Good", Color(0xFF0F766E), "Good control. Slow down slightly for cleaner reps.")
+            repetitions > 0 -> MovementQuality(score, "Needs adjustment", Color(0xFFB45309), "Keep your body straight and make each rep more deliberate.")
+            else -> MovementQuality(score, "Get positioned", Color(0xFFB45309), "Show your full body before AI starts evaluating form.")
         }
     }
 
