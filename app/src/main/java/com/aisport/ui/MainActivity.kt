@@ -54,6 +54,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -90,6 +91,10 @@ import com.aisport.pose.NativePoseEstimator
 import com.aisport.pose.PoseEstimate
 import com.aisport.rep.NativeRepCounter
 import com.aisport.training.AnnotationExport
+import com.aisport.ui.screens.HomeScreen
+import com.aisport.ui.screens.ProfileScreen
+import com.aisport.ui.screens.ReportScreen
+import com.aisport.ui.screens.TrainingScreen
 import com.aisport.video.SampledPoseFrame
 import com.aisport.video.VideoFrameSampler
 import com.aisport.video.VideoMotionSummary
@@ -142,6 +147,8 @@ data class SportUiState(
     val liveOverlayBitmap: Bitmap? = null,
     val liveSourceWidth: Int = 1,
     val liveSourceHeight: Int = 1,
+    val liveLeftPunches: Int = 0,
+    val liveRightPunches: Int = 0,
     val workoutHistory: WorkoutHistoryState = WorkoutHistoryState(),
     val developerMode: Boolean = false,
     val languageCode: String = "en"
@@ -158,7 +165,7 @@ private enum class AppSection(val titleKey: String, val symbol: String) {
     HOME("nav_home", "●"),
     WORKOUT("nav_workout", "◎"),
     REPORT("nav_report", "◇"),
-    TOOLS("nav_tools", "□")
+    PROFILE("nav_profile", "□")
 }
 
 data class DiagnosticFramePreview(
@@ -312,6 +319,8 @@ class MainActivity : ComponentActivity() {
             liveOverlayBitmap = null,
             liveSourceWidth = 1,
             liveSourceHeight = 1,
+            liveLeftPunches = 0,
+            liveRightPunches = 0,
             selectedBitmap = null,
             diagnosticBitmap = null,
             sampledDiagnosticFrames = emptyList(),
@@ -418,9 +427,13 @@ class MainActivity : ComponentActivity() {
                                 liveOverlayBitmap = metrics.overlayBitmap,
                                 liveSourceWidth = metrics.sourceWidth,
                                 liveSourceHeight = metrics.sourceHeight,
+                                liveLeftPunches = metrics.leftPunchCount,
+                                liveRightPunches = metrics.rightPunchCount,
                                 poseEstimate = metrics.poseEstimate,
                                 status = if (uiState.analysisMode == "push_up") {
                                     "Push-up ${metrics.gateState}: ${metrics.gateReason}"
+                                } else if (uiState.analysisMode == "boxing") {
+                                    "Boxing: L ${metrics.leftPunchCount} / R ${metrics.rightPunchCount}"
                                 } else {
                                     "Live tracking: ${sportTypeLabel(metrics.inferredSportType)} ${metrics.repetitionCount} reps"
                                 }
@@ -885,6 +898,13 @@ class MainActivity : ComponentActivity() {
                             NavigationBarItem(
                                 selected = selectedSection == section,
                                 onClick = { selectedSectionName = section.name },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = Color(0xFF0F172A),
+                                    selectedTextColor = Color(0xFF0F172A),
+                                    indicatorColor = Color(0xFFD9F4E7),
+                                    unselectedIconColor = Color(0xFF64748B),
+                                    unselectedTextColor = Color(0xFF64748B)
+                                ),
                                 icon = {
                                     Text(
                                         section.symbol,
@@ -933,81 +953,61 @@ class MainActivity : ComponentActivity() {
                     } else {
                         when (selectedSection) {
                             AppSection.HOME -> {
-                                HeroHeader(uiState)
-                                Column(
-                                    modifier = Modifier.padding(horizontal = 16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(16.dp)
-                                ) {
-                                    TodayCoachPlanCard(
-                                        history = uiState.workoutHistory,
-                                        targetReps = uiState.targetReps
+                                Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+                                    HomeScreen(
+                                        state = uiState,
+                                        text = ::t,
+                                        format = { key, values -> tf(key, *values) },
+                                        onStartTraining = { selectedSectionName = AppSection.WORKOUT.name },
+                                        onOpenReport = { selectedSectionName = AppSection.REPORT.name },
+                                        onOpenProfile = { selectedSectionName = AppSection.PROFILE.name },
+                                        onGoalChanged = { goal ->
+                                            uiState = uiState.copy(
+                                                workoutHistory = workoutHistoryStore.setMonthlyGoal(goal),
+                                                status = "Monthly goal set to $goal sessions"
+                                            )
+                                        }
                                     )
-                                    MonthlyPlanCard(uiState.workoutHistory) { goal ->
-                                        uiState = uiState.copy(
-                                            workoutHistory = workoutHistoryStore.setMonthlyGoal(goal),
-                                            status = "Monthly goal set to $goal sessions"
-                                        )
-                                    }
-                                    WeeklyCheckInCard(uiState.workoutHistory)
-                                    HomeQuickStart(
-                                        onStartWorkout = {
-                                            selectedSectionName = AppSection.WORKOUT.name
-                                            ensureCameraPermissionAndStart()
-                                        },
-                                        onOpenTools = { selectedSectionName = AppSection.TOOLS.name },
-                                        onOpenReport = { selectedSectionName = AppSection.REPORT.name }
-                                    )
-                                    WorkoutHistoryCard(uiState.workoutHistory)
-                                    StatusCard(uiState)
                                 }
                             }
                             AppSection.WORKOUT -> {
-                                Column(
-                                    modifier = Modifier.padding(horizontal = 16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(16.dp)
-                                ) {
-                                    TrainingStartGuide()
-                                    WorkoutSetupCard(
+                                Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+                                    TrainingScreen(
+                                        state = uiState,
+                                        text = ::t,
+                                        format = { key, values -> tf(key, *values) },
+                                        onTargetChanged = { target ->
+                                            uiState = uiState.copy(targetReps = target, status = tf("workout_goal_set", target))
+                                        },
+                                        onModeChanged = { mode -> uiState = uiState.copy(analysisMode = mode) },
                                         onStartWorkout = { ensureCameraPermissionAndStart() }
                                     )
-                                    WorkoutReadinessCard(uiState)
                                 }
                             }
                             AppSection.REPORT -> {
-                                Column(
-                                    modifier = Modifier.padding(horizontal = 16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(16.dp)
-                                ) {
-                                    if (uiState.motionSummary != null || uiState.analysis != null) {
-                                        WorkoutReportCard(
-                                            analysis = uiState.analysis,
-                                            motionSummary = uiState.motionSummary,
-                                            samples = uiState.frameSamples,
-                                            fallbackQuality = uiState.poseEstimate?.qualityHint
-                                        )
-                                    } else {
-                                        EmptyReportCard()
-                                    }
-                                    if (uiState.motionSummary != null || uiState.analysis != null) {
-                                        PreviewCard("Best action moment", uiState.selectedBitmap)
-                                        PreviewCard("Workout poster", uiState.posterBitmap)
-                                        PreviewCard("Motion timeline", uiState.timelineBitmap)
-                                    }
+                                Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+                                    ReportScreen(
+                                        analysis = uiState.analysis,
+                                        motionSummary = uiState.motionSummary,
+                                        samples = uiState.frameSamples,
+                                        fallbackQuality = uiState.poseEstimate?.qualityHint,
+                                        poster = uiState.posterBitmap,
+                                        bestFrame = uiState.selectedBitmap,
+                                        timeline = uiState.timelineBitmap,
+                                        onShare = { sharePosterImage() }
+                                    )
                                 }
                             }
-                            AppSection.TOOLS -> {
-                                Column(
-                                    modifier = Modifier.padding(horizontal = 16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(16.dp)
-                                ) {
-                                    ProductToolsCard()
-                                    DeveloperModeCard(
-                                        enabled = uiState.developerMode,
-                                        onToggle = {
-                                            uiState = uiState.copy(developerMode = !uiState.developerMode)
-                                        }
-                                    )
-                                    if (uiState.developerMode) {
+                            AppSection.PROFILE -> {
+                                Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+                                    ProfileScreen(
+                                        state = uiState,
+                                        text = ::t,
+                                        onLanguageChanged = { changeLanguage(it) },
+                                        onDeveloperChanged = { enabled -> uiState = uiState.copy(developerMode = enabled) }
+                                    ) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                                            ProductToolsCard()
                                         ActionArea()
                                         PreviewCard("Source frame", uiState.selectedBitmap)
                                         PreviewCard("Pose overlay", uiState.diagnosticBitmap)
@@ -1015,6 +1015,7 @@ class MainActivity : ComponentActivity() {
                                             selectCandidateFrame(frame)
                                         }
                                         AnalysisCard(uiState.analysis, uiState.lastSavedUri)
+                                        }
                                     }
                                 }
                             }
@@ -1145,17 +1146,23 @@ class MainActivity : ComponentActivity() {
     ) {
         Card(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp),
+                .fillMaxWidth(),
             shape = RoundedCornerShape(28.dp),
-            colors = CardDefaults.cardColors(containerColor = Color.White)
+            colors = CardDefaults.cardColors(containerColor = Color.Transparent)
         ) {
             Column(
-                modifier = Modifier.padding(20.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.linearGradient(listOf(Color(0xFF135C54), Color(0xFF0F2E3D))),
+                        RoundedCornerShape(28.dp)
+                    )
+                    .padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Text(t("home_start_title"), fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFF111827))
-                Text(t("home_start_body"), color = Color(0xFF64748B))
+                Text("START A FOCUSED SET", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFF9BE7CF))
+                Text(t("home_start_title"), fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
+                Text(t("home_start_body"), color = Color(0xFFD7E9E4), lineHeight = 20.sp)
                 PrimaryActionButton(
                     label = t("home_start_live"),
                     enabled = uiState.modelReady,
@@ -1167,6 +1174,18 @@ class MainActivity : ComponentActivity() {
                     SecondaryActionButton(t("home_report"), true, Modifier.weight(1f), onOpenReport)
                 }
             }
+        }
+    }
+
+    @Composable
+    private fun ProductSectionHeading(eyebrow: String, title: String, body: String) {
+        Column(
+            modifier = Modifier.padding(start = 4.dp, top = 4.dp, end = 4.dp, bottom = 0.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Text(eyebrow, color = Color(0xFF0F766E), fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+            Text(title, color = Color(0xFF111827), fontSize = 27.sp, fontWeight = FontWeight.ExtraBold, lineHeight = 31.sp)
+            Text(body, color = Color(0xFF64748B), fontSize = 14.sp, lineHeight = 20.sp)
         }
     }
 
@@ -1429,6 +1448,9 @@ class MainActivity : ComponentActivity() {
                     }
                     ModeChip(t("workout_pushup"), uiState.analysisMode == "push_up", Modifier.weight(1f)) {
                         uiState = uiState.copy(analysisMode = "push_up")
+                    }
+                    ModeChip(t("workout_boxing", "Boxing"), uiState.analysisMode == "boxing", Modifier.weight(1f)) {
+                        uiState = uiState.copy(analysisMode = "boxing")
                     }
                 }
                 PrimaryActionButton(
@@ -1764,74 +1786,62 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
-                    Card(
+                    // One compact top HUD keeps the center of the camera view free for the body.
+                    Row(
                         modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(16.dp)
-                            .width(128.dp),
-                        colors = CardDefaults.cardColors(containerColor = Color(0xCC0F172A))
+                            .align(Alignment.TopCenter)
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Top
                     ) {
-                        Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
-                            Text("Reps", color = Color.White.copy(alpha = 0.78f), fontSize = 14.sp)
-                            Text(
-                                state.liveRepCount.toString(),
-                                color = Color.White,
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 48.sp
-                            )
-                            Text(
-                                sportTypeLabel(state.liveSportType),
-                                color = Color(0xFFF6D777),
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                "Target  ${state.targetReps}",
-                                color = Color.White.copy(alpha = 0.72f),
-                                fontSize = 12.sp
-                            )
-                        }
-                    }
-                    Card(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(16.dp)
-                            .width(190.dp),
-                        colors = CardDefaults.cardColors(containerColor = Color(0xF7FFFFFF))
-                    ) {
-                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(8.dp)
-                                        .background(liveStatusColor(state), RoundedCornerShape(99.dp))
-                                )
+                        Card(
+                            modifier = Modifier.width(104.dp),
+                            colors = CardDefaults.cardColors(containerColor = Color(0xCC0F172A))
+                        ) {
+                            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                                Text("REPS", color = Color.White.copy(alpha = 0.72f), fontSize = 11.sp)
                                 Text(
-                                    liveStatusLabel(state),
-                                    color = liveStatusColor(state),
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 11.sp
+                                    state.liveRepCount.toString(),
+                                    color = Color.White,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 38.sp
                                 )
+                                Text(sportTypeLabel(state.liveSportType), color = Color(0xFFF6D777), fontWeight = FontWeight.SemiBold, fontSize = 12.sp, maxLines = 1)
+                                if (state.liveSportType == "boxing") {
+                                    Text("L ${state.liveLeftPunches} / R ${state.liveRightPunches}", color = Color(0xFFB8F2D0), fontWeight = FontWeight.Bold, fontSize = 10.sp)
+                                }
                             }
-                            Text("Duration  ${WorkoutInsights.formatDuration(state.liveElapsedMs)}", color = Color(0xFF0F172A))
-                            Text("Calories  ${WorkoutInsights.formatCalories(state.liveCalories)}", color = Color(0xFFB45309))
-                            Text("Pace  ${WorkoutInsights.formatPace(state.liveAverageRepSeconds)}", color = Color(0xFF0F766E))
-                            Text("Form  ${quality.score}", color = quality.color, fontWeight = FontWeight.Bold)
-                            Text(quality.label, color = Color(0xFF64748B), fontSize = 12.sp)
+                        }
+                        Card(
+                            modifier = Modifier.width(142.dp),
+                            colors = CardDefaults.cardColors(containerColor = Color(0xEEFFFFFF))
+                        ) {
+                            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    Box(modifier = Modifier.size(7.dp).background(liveStatusColor(state), RoundedCornerShape(99.dp)))
+                                    Text(liveStatusLabel(state), color = liveStatusColor(state), fontWeight = FontWeight.Bold, fontSize = 10.sp, maxLines = 1)
+                                }
+                                Text("${WorkoutInsights.formatDuration(state.liveElapsedMs)}  ·  ${WorkoutInsights.formatCalories(state.liveCalories)}", color = Color(0xFFB45309), fontSize = 11.sp, maxLines = 1)
+                                Text("Pace ${WorkoutInsights.formatPace(state.liveAverageRepSeconds)}", color = Color(0xFF0F766E), fontSize = 11.sp, maxLines = 1)
+                                Text("Form ${quality.score} · ${quality.label}", color = quality.color, fontWeight = FontWeight.Bold, fontSize = 11.sp, maxLines = 1)
+                            }
                         }
                     }
                     Card(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
-                            .padding(16.dp),
+                            .padding(horizontal = 18.dp, vertical = 12.dp),
                         colors = CardDefaults.cardColors(containerColor = Color(0xE60F172A)),
                         shape = RoundedCornerShape(18.dp)
                     ) {
                         Text(
                             state.livePrompt,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                             color = Color.White,
                             fontWeight = FontWeight.SemiBold,
-                            fontSize = 16.sp
+                            fontSize = 13.sp,
+                            maxLines = 2
                         )
                     }
                 }
@@ -1928,10 +1938,12 @@ class MainActivity : ComponentActivity() {
                     color = Color(0xFF475569)
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
-                    SmallMetricCard("Reps", (motionSummary?.repetitionCount ?: 0).toString(), Modifier.weight(1f))
-                    SmallMetricCard("Duration", WorkoutInsights.formatDuration(metrics.durationMs), Modifier.weight(1f))
-                    SmallMetricCard("Pace", WorkoutInsights.formatPace(metrics.averageRepSeconds), Modifier.weight(1f))
-                    SmallMetricCard("Calories", WorkoutInsights.formatCalories(metrics.calories), Modifier.weight(1f))
+                    SmallMetricCard("REPS", (motionSummary?.repetitionCount ?: 0).toString(), Modifier.weight(1f))
+                    SmallMetricCard("DURATION", WorkoutInsights.formatDuration(metrics.durationMs), Modifier.weight(1f))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+                    SmallMetricCard("PACE", WorkoutInsights.formatPace(metrics.averageRepSeconds), Modifier.weight(1f))
+                    SmallMetricCard("ENERGY", WorkoutInsights.formatCalories(metrics.calories), Modifier.weight(1f))
                 }
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1991,9 +2003,9 @@ class MainActivity : ComponentActivity() {
             shape = RoundedCornerShape(18.dp),
             colors = CardDefaults.cardColors(containerColor = Color(0xFFF8FAFC))
         ) {
-            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(label, color = Color(0xFF64748B), style = MaterialTheme.typography.bodySmall)
-                Text(value, color = Color(0xFF111827), fontWeight = FontWeight.Bold)
+            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text(label, color = Color(0xFF64748B), fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+                Text(value, color = Color(0xFF111827), fontWeight = FontWeight.ExtraBold, fontSize = 19.sp)
             }
         }
     }
@@ -2135,6 +2147,7 @@ class MainActivity : ComponentActivity() {
 
     private fun livePromptFor(gateState: String, reason: String, reps: Int): String {
         return when {
+            gateState == "boxing" -> reason.ifBlank { "Return to guard, then throw a straight punch" }
             gateState == "invalid" -> reason.ifBlank { "Show more of your body to start counting" }
             reps > 0 -> "Great rhythm. Keep your body straight"
             reason.contains("ready", ignoreCase = true) -> "Ready. Start your first repetition"
@@ -2223,12 +2236,14 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun analysisModeLabel(mode: String): String = when (mode) {
+        "boxing" -> "Boxing"
         "squat" -> "Squat"
         "push_up" -> "Push-up"
         else -> "Auto"
     }
 
     private fun sportTypeLabel(type: String): String = when (type) {
+        "boxing" -> "Boxing"
         "squat" -> "Squat"
         "push_up" -> "Push-up"
         "sit_up" -> "Sit-up"

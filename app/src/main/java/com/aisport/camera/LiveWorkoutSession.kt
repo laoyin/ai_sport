@@ -3,6 +3,7 @@ package com.aisport.camera
 import android.graphics.Bitmap
 import android.os.SystemClock
 import android.util.Log
+import com.aisport.exercise.BoxingCounter
 import com.aisport.exercise.ExerciseAnalyzer
 import com.aisport.exercise.ExerciseFrameSample
 import com.aisport.poster.PoseDebugRenderer
@@ -30,7 +31,9 @@ data class LiveWorkoutMetrics(
     val averageRepSeconds: Float,
     val overlayBitmap: Bitmap,
     val sourceWidth: Int,
-    val sourceHeight: Int
+    val sourceHeight: Int,
+    val leftPunchCount: Int = 0,
+    val rightPunchCount: Int = 0
 )
 
 data class LiveWorkoutSnapshot(
@@ -106,6 +109,8 @@ class LiveWorkoutSession(
     private var lastPerfLogMs = 0L
     private var lastProcessedIntervalMs = 0L
     private val runtimeLog = StringBuilder()
+    private val boxingCounter = BoxingCounter()
+    private val boxingSignals = mutableListOf<Float>()
 
     fun processFrame(frame: Bitmap, timestampMs: Long): LiveWorkoutMetrics? {
         if (startTimestampMs == 0L) {
@@ -146,6 +151,40 @@ class LiveWorkoutSession(
             sample.torsoHorizontal * 40f +
             (180f - sample.pushupAngle.safeAngle())
         bestPushup = bestPushup.promoteIfBetter(pushupPriority, frame, estimate, elapsedMs)
+
+        if (forcedSportType == "boxing") {
+            val boxing = boxingCounter.update(estimate)
+            boxingSignals += boxing.signal
+            latestSummary = VideoMotionSummary(
+                inferredSportType = "boxing",
+                repetitionCount = boxing.totalCount,
+                stageHint = boxing.hint,
+                confidence = boxing.confidence,
+                debug = "boxing_left=${boxing.leftCount} boxing_right=${boxing.rightCount}",
+                sampleTimesMs = samples.map { it.timeMs },
+                activeSignal = boxingSignals.toList()
+            )
+            val metrics = WorkoutInsights.buildSummary(latestSummary, samples, estimate.qualityHint, "boxing")
+            return LiveWorkoutMetrics(
+                repetitionCount = boxing.totalCount,
+                confidence = boxing.confidence,
+                inferredSportType = "boxing",
+                waveform = boxingSignals.takeLast(64),
+                elapsedMs = elapsedMs,
+                poseEstimate = estimate,
+                gateState = "boxing",
+                gateReason = boxing.hint,
+                bodyValid = boxing.bodyVisible,
+                debug = latestSummary.debug,
+                calories = metrics.calories,
+                averageRepSeconds = metrics.averageRepSeconds,
+                overlayBitmap = PoseDebugRenderer.renderThumbnail(frame, estimate, "${boxing.totalCount} punches", 540, false),
+                sourceWidth = frame.width,
+                sourceHeight = frame.height,
+                leftPunchCount = boxing.leftCount,
+                rightPunchCount = boxing.rightCount
+            )
+        }
 
         val bodyVisibilityDecision = if (shouldValidateFullBody()) {
             evaluateBodyVisibility(frame, estimate)
@@ -302,7 +341,9 @@ class LiveWorkoutSession(
             return null
         }
         val summaryInput = if (shouldGatePushUp() || forcedSportType == "auto") motionSamples else samples
-        val rawSummary = if (
+        val rawSummary = if (forcedSportType == "boxing") {
+            latestSummary
+        } else if (
             forcedSportType == "auto" && motionSamples.size < MIN_AUTO_VALID_SAMPLES
         ) {
             VideoMotionSummary(
@@ -340,6 +381,7 @@ class LiveWorkoutSession(
         val representative = when (latestSummary.inferredSportType) {
             "squat" -> bestSquat.takeIf { it.bitmap != null } ?: bestQuality
             "push_up" -> bestPushup.takeIf { it.bitmap != null } ?: bestQuality
+            "boxing" -> bestQuality
             else -> bestQuality
         }
         val frame = representative.bitmap ?: return null

@@ -54,6 +54,7 @@ object WorkoutInsights {
         durationMs: Long
     ): Float {
         val perRep = when (sportType) {
+            "boxing" -> 0.18f
             "push_up" -> 0.45f
             "squat" -> 0.38f
             "sit_up" -> 0.32f
@@ -61,6 +62,7 @@ object WorkoutInsights {
         }
         val repCalories = reps * perRep
         val timeFloor = (durationMs / 60_000f) * when (sportType) {
+            "boxing" -> 5.5f
             "push_up" -> 4.6f
             "squat" -> 4.2f
             "sit_up" -> 3.8f
@@ -85,6 +87,7 @@ object WorkoutInsights {
 
     private fun buildBestShotLabel(sportType: String, reps: Int): String {
         val action = when (sportType) {
+            "boxing" -> "Boxing"
             "push_up" -> "俯卧撑"
             "squat" -> "深蹲"
             "sit_up" -> "仰卧起坐"
@@ -100,6 +103,7 @@ object WorkoutInsights {
     ): String {
         if (poseQuality == "excellent") {
             return when (sportType) {
+                "boxing" -> "Keep your guard up and return both hands with control."
                 "push_up" -> "节奏稳定，继续保持核心收紧和手臂发力。"
                 "squat" -> "下蹲深度和身体控制都不错，继续保持。"
                 "sit_up" -> "动作连贯，腹部发力和节奏控制较好。"
@@ -107,6 +111,11 @@ object WorkoutInsights {
             }
         }
         return when (sportType) {
+            "boxing" -> if (averageRepSeconds in 0.1f..1.2f) {
+                "Slow down slightly and reset your guard between punches."
+            } else {
+                "Extend straight, keep your guard high, and return with control."
+            }
             "push_up" -> if (averageRepSeconds in 0.1f..1.3f) {
                 "节奏偏快，建议放慢下压过程，动作会更标准。"
             } else {

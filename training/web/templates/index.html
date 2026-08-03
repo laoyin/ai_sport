@@ -38,7 +38,7 @@
                 <option value="2">2x</option>
               </select>
               <label class="checkbox">
-                <input type="checkbox" id="show-pose" checked> pose overlay
+                <input type="checkbox" id="show-pose"> show pose overlay (debug only)
               </label>
             </div>
           </div>
@@ -48,6 +48,7 @@
             <div class="sport-row">
               <label><input type="radio" name="sport" value="push_up" checked> push_up</label>
               <label><input type="radio" name="sport" value="squat"> squat</label>
+              <label><input type="radio" name="sport" value="boxing"> boxing</label>
               <label><input type="radio" name="sport" value="background"> background</label>
             </div>
             <label class="count-row">
@@ -94,6 +95,9 @@
                 <div id="stage-picker" class="stage-picker" hidden>
                   <button data-stage="up" title="up">up</button>
                   <button data-stage="down" title="down">down</button>
+                  <button data-stage="guard" title="guard">guard</button>
+                  <button data-stage="left_punch" title="left punch">left</button>
+                  <button data-stage="right_punch" title="right punch">right</button>
                   <button data-stage="transition" title="transition">trans</button>
                   <button data-stage="background" title="background">bg</button>
                   <button data-stage="cancel" class="cancel" title="cancel">cancel</button>

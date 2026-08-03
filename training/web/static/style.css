@@ -490,6 +490,9 @@ button.mini:disabled { opacity: 0.4; cursor: not-allowed; }
 
 .stage-picker button[data-stage="up"] { border-color: var(--ok); color: var(--ok); }
 .stage-picker button[data-stage="down"] { border-color: var(--warn); color: var(--warn); }
+.stage-picker button[data-stage="guard"] { border-color: #58a6ff; color: #58a6ff; }
+.stage-picker button[data-stage="left_punch"] { border-color: #a371f7; color: #a371f7; }
+.stage-picker button[data-stage="right_punch"] { border-color: #f0883e; color: #f0883e; }
 .stage-picker button[data-stage="transition"] { border-color: var(--amber); color: var(--amber); }
 .stage-picker button[data-stage="background"] { border-color: #6e7681; color: #6e7681; }
 .stage-picker button.cancel { color: var(--text-dim); }

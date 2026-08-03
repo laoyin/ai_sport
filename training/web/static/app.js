@@ -3,12 +3,20 @@
 const STAGE_COLORS = {
   up: '#2da44e',
   down: '#cf222e',
+  guard: '#58a6ff',
+  left_punch: '#a371f7',
+  right_punch: '#f0883e',
   transition: '#d29922',
   background: '#6e7681',
   '': '#444c56',
 };
 
-const STAGES = ['up', 'down', 'transition', 'background'];
+const STAGES_BY_SPORT = {
+  push_up: ['up', 'down', 'transition', 'background'],
+  squat: ['up', 'down', 'transition', 'background'],
+  boxing: ['guard', 'left_punch', 'right_punch', 'transition', 'background'],
+  background: ['background'],
+};
 
 const state = {
   clips: [],
@@ -22,7 +30,9 @@ const state = {
   currentIdx: 0,
   playing: false,
   speed: 1.0,
-  showPose: true,
+  // Raw frames are the only valid source for pose-keypoint annotation.
+  // Overlay is available as a visual diagnostic only.
+  showPose: false,
   labelResult: null,        // last /label response (algorithm output)
   editedStages: null,       // List[str]|null - user's working copy (null = no labels yet)
   manualEdited: false,     // does samples.json have manual_edited=true?
@@ -93,6 +103,15 @@ function currentStageArray() {
 
 function countFromStages(stages) {
   if (!stages || !stages.length) return 0;
+  if (state.sport === 'boxing') {
+    let count = 0;
+    let previous = '';
+    for (const stage of stages) {
+      if ((stage === 'left_punch' || stage === 'right_punch') && stage !== previous) count++;
+      previous = stage;
+    }
+    return count;
+  }
   let count = 0, inDown = false;
   for (const s of stages) {
     if (s === 'down') {
@@ -102,6 +121,14 @@ function countFromStages(stages) {
     }
   }
   return count;
+}
+
+function updateStagePickerOptions() {
+  const allowed = new Set(STAGES_BY_SPORT[state.sport] || STAGES_BY_SPORT.push_up);
+  for (const button of stagePicker.querySelectorAll('button[data-stage]')) {
+    if (button.dataset.stage === 'cancel') continue;
+    button.hidden = !allowed.has(button.dataset.stage);
+  }
 }
 
 function currentFrameUrl() {
@@ -273,6 +300,7 @@ async function selectClip(videoId) {
   seek.value = '0';
 
   document.querySelector(`input[name="sport"][value="${state.sport}"]`).checked = true;
+  updateStagePickerOptions();
   updateCountInputEnabled();
   if (state.sport === 'background') {
     trueCountInput.value = '0';
@@ -360,7 +388,10 @@ async function runSaveLabels() {
     state.unsavedChanges = false;
     editedIndicator.hidden = false;
     updateSaveLabelsButton();
-    showMessage(`Saved ${data.frame_count} frame labels (count=${data.saved_count})`, 'ok');
+    const punchDetail = state.sport === 'boxing'
+      ? `, L=${data.saved_left_punch_count}, R=${data.saved_right_punch_count}`
+      : '';
+    showMessage(`Saved ${data.frame_count} frame labels (count=${data.saved_count}${punchDetail})`, 'ok');
   } catch (e) {
     showMessage(`Save labels failed: ${e.message}`, 'error');
   } finally {
@@ -827,6 +858,7 @@ btnEditMode.addEventListener('click', () => {
 for (const radio of sportRadios) {
   radio.addEventListener('change', () => {
     state.sport = radio.value;
+    updateStagePickerOptions();
     updateCountInputEnabled();
     if (!state.labelResult) {
       countTrueEl.textContent = state.sport === 'background' ? 'n/a' : (trueCountInput.value || '?');

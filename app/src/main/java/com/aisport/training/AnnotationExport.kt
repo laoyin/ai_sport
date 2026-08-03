@@ -65,7 +65,7 @@ object AnnotationExport {
                     put("time_ms", poseFrame.timeMs)
                     put("frame_image", "frames/${frameFile.name}")
                     put("pose_image", "overlay/${overlayFile.name}")
-                    put("sport_type", "")
+                    put("sport_type", if (analysisMode == "boxing") "boxing" else "")
                     put("stage_label", "")
                     put("suggested_sport_type", resolveSuggestedSportType(analysisMode, motionSummary))
                     put("suggested_stage_label", resolveSuggestedStageLabel(sample, analysisMode, motionSummary))
@@ -87,6 +87,10 @@ object AnnotationExport {
             put("inferred_sport_type", motionSummary?.inferredSportType ?: "unknown")
             put("repetition_count", motionSummary?.repetitionCount ?: 0)
             put("confidence", motionSummary?.confidence ?: 0f)
+            if (analysisMode == "boxing") {
+                put("counting_schema", "boxing_straight_punch_v1")
+                put("stage_classes", JSONArray(listOf("guard", "left_punch", "right_punch", "transition", "background")))
+            }
         }
 
         copyRecordedVideoIfNeeded(recordedVideoFile, exportDir)?.let { copiedFile ->
@@ -118,6 +122,7 @@ object AnnotationExport {
         val mode = when (analysisMode) {
             "push_up" -> "pushup"
             "squat" -> "squat"
+            "boxing" -> "boxing"
             else -> "auto"
         }
         val firstMs = sampledPoseFrames.firstOrNull()?.timeMs ?: 0L
@@ -184,6 +189,7 @@ object AnnotationExport {
         return when (analysisMode) {
             "push_up" -> "push_up"
             "squat" -> "squat"
+            "boxing" -> "boxing"
             else -> motionSummary?.inferredSportType ?: "unknown"
         }
     }
@@ -202,6 +208,13 @@ object AnnotationExport {
             "squat" -> when {
                 sample.squatAngle <= SQUAT_DOWN_ANGLE -> "down"
                 sample.squatAngle >= SQUAT_UP_ANGLE -> "up"
+                else -> "transition"
+            }
+            "boxing" -> when {
+                sample.leftElbowAngle >= 155f && sample.rightElbowAngle < 145f -> "left_punch"
+                sample.rightElbowAngle >= 155f && sample.leftElbowAngle < 145f -> "right_punch"
+                sample.leftElbowAngle >= 155f && sample.rightElbowAngle >= 155f -> "transition"
+                sample.leftElbowAngle <= 130f && sample.rightElbowAngle <= 130f -> "guard"
                 else -> "transition"
             }
             else -> "background"
