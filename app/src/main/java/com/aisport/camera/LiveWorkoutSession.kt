@@ -4,6 +4,8 @@ import android.graphics.Bitmap
 import android.os.SystemClock
 import android.util.Log
 import com.aisport.exercise.BoxingCounter
+import com.aisport.coach.CoachCue
+import com.aisport.coach.RealtimeCoach
 import com.aisport.exercise.ExerciseAnalyzer
 import com.aisport.exercise.ExerciseFrameSample
 import com.aisport.poster.PoseDebugRenderer
@@ -33,7 +35,8 @@ data class LiveWorkoutMetrics(
     val sourceWidth: Int,
     val sourceHeight: Int,
     val leftPunchCount: Int = 0,
-    val rightPunchCount: Int = 0
+    val rightPunchCount: Int = 0,
+    val coachCue: CoachCue? = null
 )
 
 data class LiveWorkoutSnapshot(
@@ -44,11 +47,12 @@ data class LiveWorkoutSnapshot(
     val sampledPoseFrames: List<SampledPoseFrame>,
     val candidateFrames: List<SampledPoseFrame>,
     val sourceLabel: String,
-    val runtimeLog: String = ""
+    val runtimeLog: String = "",
+    val coachEvents: List<CoachCue> = emptyList()
 )
 
 class LiveWorkoutSession(
-    private val poseEstimator: (Bitmap) -> PoseEstimate,
+    private val poseEstimator: (Bitmap, Long) -> PoseEstimate,
     private val repCounter: NativeRepCounter?,
     private val forcedSportType: String = "auto"
 ) {
@@ -111,6 +115,15 @@ class LiveWorkoutSession(
     private val runtimeLog = StringBuilder()
     private val boxingCounter = BoxingCounter()
     private val boxingSignals = mutableListOf<Float>()
+    private val realtimeCoach = RealtimeCoach()
+    private var liveSquatCount = 0
+    private var liveSquatDownStreak = 0
+    private var liveSquatUpStreak = 0
+    private var liveSquatIsDown = false
+    private val squatSignals = mutableListOf<Float>()
+
+    @Synchronized
+    fun recentFrames(maxCount: Int = 6): List<SampledPoseFrame> = sampledPoseFrames.takeLast(maxCount)
 
     fun processFrame(frame: Bitmap, timestampMs: Long): LiveWorkoutMetrics? {
         if (startTimestampMs == 0L) {
@@ -130,13 +143,15 @@ class LiveWorkoutSession(
         processedFrameCount += 1
         val processStartMs = SystemClock.elapsedRealtime()
 
-        val estimate = poseEstimator(frame)
         val elapsedMs = max(0L, timestampMs - startTimestampMs)
+        val estimate = poseEstimator(frame, elapsedMs)
         val sample = ExerciseAnalyzer.buildFrameSample(elapsedMs, estimate)
         samples += sample
+        val coachCue = realtimeCoach.evaluate(sample, forcedSportType)
+        // 直接接管分析器新建的位图 (回调后不再被使用)，避免每帧 1.2MB 的冗余 copy。
         sampledPoseFrames += SampledPoseFrame(
             timeMs = elapsedMs,
-            bitmap = frame.copy(frame.config ?: Bitmap.Config.ARGB_8888, false),
+            bitmap = frame,
             poseEstimate = estimate
         )
 
@@ -183,6 +198,50 @@ class LiveWorkoutSession(
                 sourceHeight = frame.height,
                 leftPunchCount = boxing.leftCount,
                 rightPunchCount = boxing.rightCount
+            )
+        }
+
+        if (forcedSportType == "squat") {
+            // 深蹲专属实时路径：膝盖角累计状态机。尾部窗口规则计数只适合
+            // finish() 的完整序列，实时界面必须用只增不减的累计计数，
+            // 否则停止前数字会随窗口滑动而缩水（与俯卧撑同理）。
+            updateLiveSquatCounter(sample)
+            val squatBend = (180f - sample.squatAngle.safeAngle()).coerceAtLeast(0f)
+            squatSignals += squatBend
+            val stageHint = when {
+                sample.score < 0.25f -> "退后一点，让整条腿进入画面"
+                sample.squatAngle.safeAngle() <= 110f -> "已蹲到底部，起身完成一次"
+                liveSquatIsDown -> "保持膝盖方向与脚尖一致，起身"
+                else -> "站姿已锁定，开始下蹲"
+            }
+            latestSummary = VideoMotionSummary(
+                inferredSportType = "squat",
+                repetitionCount = liveSquatCount,
+                stageHint = stageHint,
+                confidence = estimate.score,
+                debug = "squat_live count=$liveSquatCount angle=${"%.1f".format(sample.squatAngle)} down=$liveSquatIsDown",
+                sampleTimesMs = samples.map { it.timeMs },
+                activeSignal = squatSignals.toList(),
+                representativeAngle = sample.squatAngle
+            )
+            val metrics = WorkoutInsights.buildSummary(latestSummary, samples, estimate.qualityHint, "squat")
+            return LiveWorkoutMetrics(
+                repetitionCount = liveSquatCount,
+                confidence = estimate.score,
+                inferredSportType = "squat",
+                waveform = squatSignals.takeLast(64),
+                elapsedMs = elapsedMs,
+                poseEstimate = estimate,
+                gateState = if (liveSquatIsDown) "down" else "up",
+                gateReason = stageHint,
+                bodyValid = sample.score >= 0.25f,
+                debug = latestSummary.debug,
+                calories = metrics.calories,
+                averageRepSeconds = metrics.averageRepSeconds,
+                overlayBitmap = PoseDebugRenderer.renderThumbnail(frame, estimate, "${liveSquatCount} reps", 540, false),
+                sourceWidth = frame.width,
+                sourceHeight = frame.height,
+                coachCue = coachCue
             )
         }
 
@@ -331,7 +390,8 @@ class LiveWorkoutSession(
                 withHeader = false
             ),
             sourceWidth = frame.width,
-            sourceHeight = frame.height
+            sourceHeight = frame.height,
+            coachCue = coachCue
         )
     }
 
@@ -370,6 +430,29 @@ class LiveWorkoutSession(
                 )
             }
         }
+        if (forcedSportType == "squat") {
+            // 同俯卧撑：战报不得低于实时界面展示过的累计数。
+            if (liveSquatCount > latestSummary.repetitionCount) {
+                latestSummary = latestSummary.copy(
+                    inferredSportType = "squat",
+                    repetitionCount = liveSquatCount,
+                    debug = "${latestSummary.debug} | squat_live_floor=$liveSquatCount"
+                )
+            }
+        }
+        if (forcedSportType == "push_up") {
+            // 战报不得低于实时界面展示过的累计数：全屏滑窗投票与实时状态机
+            // 是两套聚合路径，采样稀疏时投票结果可能反而更低，用户会看到
+            // "停止后数字缩水"。以实时累计值为下限保证两处一致。
+            val liveCount = max(liveModelCount, livePushUpCount)
+            if (liveCount > latestSummary.repetitionCount) {
+                latestSummary = latestSummary.copy(
+                    inferredSportType = "push_up",
+                    repetitionCount = liveCount,
+                    debug = "${latestSummary.debug} | live_floor=$liveCount"
+                )
+            }
+        }
         recordLog(
             "session_finish samples=${samples.size} motion=${motionSamples.size} " +
                 "final_count=${latestSummary.repetitionCount} " +
@@ -395,7 +478,8 @@ class LiveWorkoutSession(
             sampledPoseFrames = sampledPoseFrames.toList(),
             candidateFrames = candidateFrames,
             sourceLabel = "Live workout ${latestSummary.inferredSportType} ${latestSummary.repetitionCount} reps",
-            runtimeLog = runtimeLog.toString()
+            runtimeLog = runtimeLog.toString(),
+            coachEvents = realtimeCoach.snapshot()
         )
     }
 
@@ -543,9 +627,42 @@ class LiveWorkoutSession(
     }
 
     /**
-     * Counts completed push-ups from the current frame stream. This is only a
-     * live-display fallback; the final report still re-runs the full sequence.
+     * Cumulative squat counter on the knee angle stream. Mirrors the push-up
+     * live counter: only counts on a confirmed down→up transition, and never
+     * decreases, so the on-screen number stays stable while frames stream in.
      */
+    private fun updateLiveSquatCounter(sample: ExerciseFrameSample) {
+        if (sample.score < 0.25f) {
+            liveSquatDownStreak = 0
+            liveSquatUpStreak = 0
+            return
+        }
+
+        val angle = sample.squatAngle.safeAngle()
+        if (angle <= 110f) {
+            liveSquatDownStreak += 1
+            liveSquatUpStreak = 0
+            if (liveSquatDownStreak >= 2) {
+                liveSquatIsDown = true
+            }
+            return
+        }
+
+        if (angle >= 152f) {
+            liveSquatUpStreak += 1
+            liveSquatDownStreak = 0
+            if (liveSquatIsDown && liveSquatUpStreak >= 2) {
+                liveSquatCount += 1
+                liveSquatIsDown = false
+                liveSquatUpStreak = 0
+            }
+            return
+        }
+
+        liveSquatDownStreak = 0
+        liveSquatUpStreak = 0
+    }
+
     private fun updateLivePushUpCounter(sample: ExerciseFrameSample) {
         if (sample.torsoHorizontal < 0.55f || sample.torsoLinearity < 0.40f) {
             livePushUpDownStreak = 0

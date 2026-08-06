@@ -5,6 +5,7 @@
 #include <MNN/Tensor.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <memory>
 #include <sstream>
@@ -45,6 +46,10 @@ std::string JStringToStdString(JNIEnv* env, jstring value) {
 struct PoseContext {
     std::shared_ptr<MNN::Interpreter> net;
     MNN::Session* session = nullptr;
+    // 性能埋点: 滑动窗口累计单帧推理耗时, 每 30 帧输出一条 POSE_PERF 日志
+    int64_t frameCount = 0;
+    int64_t inferUsTotal = 0;
+    int64_t inferUsMax = 0;
 };
 
 std::string BuildErrorJson(const std::string& error) {
@@ -114,6 +119,13 @@ Java_com_aisport_pose_NativePoseEstimator_nativeInitPose(
     MNN::ScheduleConfig config;
     config.type = MNN_FORWARD_CPU;
     config.numThread = 4;
+    // 加速配置: fp16 推理 + 低内存占用。ARMv9 设备上配合 SME2/dotprod
+    // kernel 可显著降低单帧耗时; 不支持的旧设备由 MNN 自动回退 fp32。
+    MNN::BackendConfig backendConfig;
+    backendConfig.precision = MNN::BackendConfig::Precision_Low;
+    backendConfig.memory = MNN::BackendConfig::Memory_Low;
+    backendConfig.power = MNN::BackendConfig::Power_High;
+    config.backendConfig = &backendConfig;
     auto session = net->createSession(config);
     if (!session) {
         POSE_LOGE("createSession failed");
@@ -161,7 +173,21 @@ Java_com_aisport_pose_NativePoseEstimator_nativeInferPose(
         return env->NewStringUTF(BuildErrorJson("copyFromHostTensor failed").c_str());
     }
 
+    const auto inferStart = std::chrono::steady_clock::now();
     ctx->net->runSession(ctx->session);
+    const int64_t inferUs = std::chrono::duration_cast<std::chrono::microseconds>(
+                                std::chrono::steady_clock::now() - inferStart)
+                                .count();
+    ctx->frameCount++;
+    ctx->inferUsTotal += inferUs;
+    ctx->inferUsMax = std::max(ctx->inferUsMax, inferUs);
+    if (ctx->frameCount % 30 == 0) {
+        POSE_LOGI("POSE_PERF frames=%lld avg_ms=%.1f max_ms=%.1f",
+                  static_cast<long long>(ctx->frameCount),
+                  ctx->inferUsTotal / 30.0 / 1000.0, ctx->inferUsMax / 1000.0);
+        ctx->inferUsTotal = 0;
+        ctx->inferUsMax = 0;
+    }
     auto outputMap = ctx->net->getSessionOutputAll(ctx->session);
     if (outputMap.empty()) {
         return env->NewStringUTF(BuildErrorJson("no output tensors").c_str());

@@ -2,6 +2,7 @@ package com.aisport.vision
 
 import android.graphics.Bitmap
 import android.util.Log
+import com.aisport.coach.CoachCue
 import com.aisport.engine.MnnEngine
 import com.aisport.pose.PoseEstimate
 import com.aisport.video.VideoMotionSummary
@@ -61,7 +62,8 @@ Rules:
     fun analyze(
         bitmap: Bitmap,
         poseEstimate: PoseEstimate? = null,
-        motionSummary: VideoMotionSummary? = null
+        motionSummary: VideoMotionSummary? = null,
+        coachEvents: List<CoachCue> = emptyList()
     ): SportAnalysis? {
         if (!mnnEngine.isReady()) {
             Log.w(TAG, "analyze skipped because MNN engine is not ready")
@@ -93,11 +95,37 @@ Rules:
             - Prefer local inferred repetition count over single-image guessing.
             """.trimIndent()
         }.orEmpty()
+        val coachingHint = if (coachEvents.isEmpty()) "" else {
+            coachEvents.takeLast(12).joinToString(
+                prefix = "Realtime coaching events detected from pose measurements:\n",
+                separator = "\n"
+            ) { event ->
+                "- ${(event.timeMs / 1000f)}s: ${event.id}, severity=${"%.2f".format(event.severity)}, ${event.evidence}"
+            } + "\nUse these measured events as evidence. Mention the most important issue and when it happened."
+        }
         val raw = mnnEngine.runInference(
             imageFile.absolutePath,
-            (SPORT_PROMPT.trimIndent() + "\n\n" + poseHint + "\n\n" + motionHint).trim()
+            (SPORT_PROMPT.trimIndent() + "\n\n" + poseHint + "\n\n" + motionHint + "\n\n" + coachingHint).trim()
         ) ?: return null
         return mergeWithHints(parse(raw), poseEstimate, motionSummary)
+    }
+
+    fun answerCoachQuestion(bitmap: Bitmap, question: String, motionSummary: VideoMotionSummary?): String? {
+        if (!mnnEngine.isReady()) return null
+        val imageFile = File(cacheDir, "coach_question_${System.currentTimeMillis()}.jpg")
+        imageFile.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 88, it) }
+        val context = motionSummary?.let {
+            "sport=${it.inferredSportType}, reps=${it.repetitionCount}, stage=${it.stageHint}, confidence=${"%.2f".format(it.confidence)}"
+        }.orEmpty()
+        val prompt = """
+            You are a concise professional AI sports coach. The image is a contact sheet of the user's most recent movement frames.
+            User question: $question
+            Local measured context: $context
+            Answer in Chinese using at most two short sentences. Base the answer only on visible frames and measured context.
+            Give one concrete correction. If the body or a complete action is not visible, ask the user to complete one action in frame.
+            Do not diagnose medical conditions and do not invent repetition counts.
+        """.trimIndent()
+        return mnnEngine.runInference(imageFile.absolutePath, prompt)?.trim()?.takeIf { it.isNotBlank() }
     }
 
     private fun parse(raw: String): SportAnalysis {

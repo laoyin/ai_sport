@@ -24,6 +24,13 @@ data class PoseEstimate(
 
 interface PoseEstimator {
     fun estimate(bitmap: Bitmap): PoseEstimate
+
+    /**
+     * Frame-sequence variant: implementations may apply temporal smoothing
+     * (One Euro filter) keyed by [timeMs] to suppress per-frame jitter.
+     * Default falls back to stateless single-frame estimation.
+     */
+    fun estimateTemporal(bitmap: Bitmap, timeMs: Long): PoseEstimate = estimate(bitmap)
 }
 
 /**

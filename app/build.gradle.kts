@@ -10,9 +10,14 @@ val qwenVlBundleDir = File(workspaceRoot, "qwen3-vl-mnn")
 val generatedAssetRoot = File(buildDir, "generated/ai_sport_assets")
 val generatedQwenAssetDir = File(generatedAssetRoot, "qwen3-vl-mnn")
 val yoloPoseModelFile = File(rootDir, "yolo26n-pose.mnn")
+val yoloPoseFinetunedModelFile = File(rootDir, "yolo26n-pose-finetuned.mnn")
 val generatedPoseAssetDir = File(generatedAssetRoot, "pose")
 val repCounterModelFile = File(rootDir, "rep_counter.mnn")
 val generatedRepAssetDir = File(generatedAssetRoot, "rep")
+val sharedAsrAssetDir = File(workspaceRoot, "haiguitang/app/src/main/assets/sherpa-asr")
+val generatedAsrAssetDir = File(generatedAssetRoot, "sherpa-asr")
+val sharedSherpaJniDir = File(workspaceRoot, "haiguitang/app/src/main/jniLibs/arm64-v8a")
+val sileroVadModelFile = File(rootDir, "silero_vad.onnx")
 
 val mnnRoot = File(workspaceRoot, "MNN/MNN")
 val mnnBuildDirOverride = providers.gradleProperty("mnnBuildDir")
@@ -56,8 +61,9 @@ val syncQwenVlAssets by tasks.registering(Copy::class) {
 
 val syncPoseAssets by tasks.registering(Copy::class) {
     group = "build setup"
-    description = "Sync YOLO26 pose MNN model into generated Android assets."
+    description = "Sync YOLO26 pose MNN models into generated Android assets."
     from(yoloPoseModelFile)
+    from(yoloPoseFinetunedModelFile)
     into(generatedPoseAssetDir)
     doFirst {
         generatedPoseAssetDir.mkdirs()
@@ -74,6 +80,33 @@ val syncRepCounterAssets by tasks.registering(Copy::class) {
         generatedRepAssetDir.mkdirs()
         println("Syncing rep counter model from: ${repCounterModelFile.absolutePath}")
     }
+}
+
+val syncAsrAssets by tasks.registering(Copy::class) {
+    group = "build setup"
+    description = "Reuse the offline Sherpa-MNN ASR bundle from haiguitang."
+    from(sharedAsrAssetDir) {
+        include("model.mnn")
+        include("tokens.txt")
+    }
+    into(generatedAsrAssetDir)
+}
+
+val syncSherpaJniLibs by tasks.registering(Copy::class) {
+    group = "build setup"
+    description = "Reuse Sherpa-MNN JNI dependencies from haiguitang."
+    from(sharedSherpaJniDir) {
+        include("libsherpa-mnn-jni.so")
+        include("libMNNConvertDeps.so")
+    }
+    into(File(projectDir, "src/main/jniLibs/arm64-v8a"))
+}
+
+val syncSileroVadAsset by tasks.registering(Copy::class) {
+    group = "build setup"
+    description = "Package the official Silero VAD model for hands-free coaching."
+    from(sileroVadModelFile)
+    into(generatedAssetRoot)
 }
 
 val syncSelectedMnnJniLibs by tasks.registering(Copy::class) {
@@ -151,7 +184,7 @@ android {
     }
 
     androidResources {
-        noCompress += listOf("mnn", "weight", "json", "txt")
+        noCompress += listOf("mnn", "onnx", "weight", "json", "txt")
     }
 
     sourceSets {
@@ -166,11 +199,15 @@ tasks.matching { it.name == "preBuild" }.configureEach {
     dependsOn(syncQwenVlAssets)
     dependsOn(syncPoseAssets)
     dependsOn(syncRepCounterAssets)
+    dependsOn(syncAsrAssets)
+    dependsOn(syncSherpaJniLibs)
+    dependsOn(syncSileroVadAsset)
     dependsOn(syncSelectedMnnJniLibs)
 }
 
 dependencies {
     implementation("androidx.core:core-ktx:1.12.0")
+    implementation("androidx.core:core-splashscreen:1.0.1")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.7.0")
     implementation("androidx.activity:activity-compose:1.8.2")
     implementation("androidx.camera:camera-core:1.3.4")
@@ -184,6 +221,8 @@ dependencies {
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.foundation:foundation")
+    implementation("androidx.compose.animation:animation")
+    implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.compose.material3:material3")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

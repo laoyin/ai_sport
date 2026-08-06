@@ -13,6 +13,7 @@ class NativePoseEstimator(private val context: Context) : PoseEstimator {
 
     companion object {
         private const val TAG = "NativePoseEstimator"
+        private const val LEGACY_ASSET_PATH = "pose/yolo26n-pose.mnn"
 
         init {
             try {
@@ -25,12 +26,36 @@ class NativePoseEstimator(private val context: Context) : PoseEstimator {
 
     private var nativeHandle: Long = 0L
     private var initialized = false
+    private var engineLabel = "YOLO26n-pose MNN"
+    private val smoother = KeypointTemporalSmoother()
 
-    fun loadModel(assetPath: String = "pose/yolo26n-pose.mnn"): Boolean {
+    // 推理串行锁: MNN Session 非线程安全，同时复用 letterbox 缓冲避免每帧
+    // 分配 ~7MB 的 IntArray/FloatArray 造成 GC 卡顿。
+    private val inferLock = Any()
+    private var padPixels: IntArray? = null
+    private var srcPixels: IntArray? = null
+    private var tensorBuf: FloatArray? = null
+
+    fun resetTemporalSmoothing() = smoother.reset()
+
+    fun loadModel(assetPath: String = "pose/yolo26n-pose-finetuned.mnn"): Boolean {
+        if (tryLoadModel(assetPath)) return true
+        // 微调模型缺失时回退到原始模型，保证旧包体仍可运行
+        if (assetPath != LEGACY_ASSET_PATH) {
+            Log.w(TAG, "finetuned pose model unavailable, fallback to $LEGACY_ASSET_PATH")
+            return tryLoadModel(LEGACY_ASSET_PATH)
+        }
+        return false
+    }
+
+    private fun tryLoadModel(assetPath: String): Boolean {
         return try {
             val file = copyAssetToInternal(assetPath) ?: return false
             nativeHandle = nativeInitPose(file.absolutePath)
             initialized = nativeHandle != 0L
+            if (initialized) {
+                engineLabel = if (assetPath.contains("finetuned")) "YOLO26n-pose finetuned MNN" else "YOLO26n-pose MNN"
+            }
             initialized
         } catch (t: Throwable) {
             Log.e(TAG, "loadModel failed", t)
@@ -39,9 +64,23 @@ class NativePoseEstimator(private val context: Context) : PoseEstimator {
     }
 
     override fun estimate(bitmap: Bitmap): PoseEstimate {
+        return runPose(bitmap, timeMs = null)
+    }
+
+    override fun estimateTemporal(bitmap: Bitmap, timeMs: Long): PoseEstimate {
+        return runPose(bitmap, timeMs)
+    }
+
+    private fun runPose(bitmap: Bitmap, timeMs: Long?): PoseEstimate {
         if (!initialized || nativeHandle == 0L) {
             return fallback(bitmap, "YOLO-Pose Native unavailable")
         }
+        synchronized(inferLock) {
+            return runPoseLocked(bitmap, timeMs)
+        }
+    }
+
+    private fun runPoseLocked(bitmap: Bitmap, timeMs: Long?): PoseEstimate {
         val prepared = letterbox(bitmap, 640)
         val raw = nativeInferPose(nativeHandle, prepared.tensor, prepared.size, prepared.size) ?: return fallback(bitmap, "native null")
         return try {
@@ -51,7 +90,7 @@ class NativePoseEstimator(private val context: Context) : PoseEstimator {
             } else {
                 val score = obj.optDouble("score", 0.0).toFloat()
                 val keypoints = obj.getJSONArray("keypoints")
-                val posePoints = buildList {
+                var posePoints = buildList {
                     for (i in 0 until keypoints.length()) {
                         val arr = keypoints.getJSONArray(i)
                         val x = unletterboxX(arr.optDouble(0).toFloat(), prepared)
@@ -59,6 +98,11 @@ class NativePoseEstimator(private val context: Context) : PoseEstimator {
                         val conf = arr.optDouble(2).toFloat()
                         add(PosePoint(x, y, conf))
                     }
+                }
+                // One Euro temporal smoothing: only for frame sequences with a
+                // monotonic timestamp; single-image calls stay stateless.
+                if (timeMs != null) {
+                    posePoints = smoother.smooth(timeMs, posePoints)
                 }
                 val quality = when {
                     score >= 0.75f -> "excellent"
@@ -72,7 +116,7 @@ class NativePoseEstimator(private val context: Context) : PoseEstimator {
                     qualityHint = quality,
                     keypoints = posePoints,
                     skeletonEdges = cocoEdges,
-                    engineName = "YOLO26n-pose MNN",
+                    engineName = engineLabel,
                     placeholder = false
                 )
             }
@@ -96,13 +140,21 @@ class NativePoseEstimator(private val context: Context) : PoseEstimator {
     private fun copyAssetToInternal(assetPath: String): File? {
         val fileName = assetPath.substringAfterLast('/')
         val target = File(context.filesDir, fileName)
-        if (target.exists() && target.length() > 0L) {
+        // APK 更新后 assets 里的模型可能已换（文件名、大小都可能不变），
+        // 以包安装时间为版本标记强制刷新，避免旧缓存模型一直生效。
+        val apkUpdateTime = try {
+            context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
+        } catch (t: Throwable) {
+            0L
+        }
+        if (target.exists() && target.length() > 0L && target.lastModified() >= apkUpdateTime) {
             return target
         }
         return try {
             context.assets.open(assetPath).use { input ->
                 target.outputStream().use { output -> input.copyTo(output) }
             }
+            target.setLastModified(maxOf(System.currentTimeMillis(), apkUpdateTime))
             target
         } catch (t: Throwable) {
             Log.e(TAG, "copyAssetToInternal failed for $assetPath", t)
@@ -125,8 +177,11 @@ class NativePoseEstimator(private val context: Context) : PoseEstimator {
         val padX = (targetSize - resizedW) / 2f
         val padY = (targetSize - resizedH) / 2f
         val resized = Bitmap.createScaledBitmap(bitmap, resizedW, resizedH, true)
-        val pixels = IntArray(targetSize * targetSize) { 0x727272 }
-        val resizedPixels = IntArray(resizedW * resizedH)
+        val pixels = padPixels?.takeIf { it.size == targetSize * targetSize }
+            ?: IntArray(targetSize * targetSize).also { padPixels = it }
+        pixels.fill(0x727272)
+        val resizedPixels = srcPixels?.takeIf { it.size >= resizedW * resizedH }
+            ?: IntArray(resizedW * resizedH).also { srcPixels = it }
         resized.getPixels(resizedPixels, 0, resizedW, 0, 0, resizedW, resizedH)
         val left = padX.roundToInt()
         val top = padY.roundToInt()
@@ -135,7 +190,8 @@ class NativePoseEstimator(private val context: Context) : PoseEstimator {
             val dstOffset = (top + y) * targetSize + left
             System.arraycopy(resizedPixels, srcOffset, pixels, dstOffset, resizedW)
         }
-        val tensor = FloatArray(3 * targetSize * targetSize)
+        val tensor = tensorBuf?.takeIf { it.size == 3 * targetSize * targetSize }
+            ?: FloatArray(3 * targetSize * targetSize).also { tensorBuf = it }
         val plane = targetSize * targetSize
         for (i in pixels.indices) {
             val c = pixels[i]

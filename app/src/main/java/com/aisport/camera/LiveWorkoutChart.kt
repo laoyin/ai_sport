@@ -58,7 +58,7 @@ fun LiveWorkoutChart(
         drawPath(
             path = fillPath,
             brush = Brush.verticalGradient(
-                colors = listOf(Color(0x446D4CC3), Color(0x116D4CC3), Color.Transparent),
+                colors = listOf(Color(0x4410B981), Color(0x1110B981), Color.Transparent),
                 startY = 0f,
                 endY = size.height
             ),
@@ -66,14 +66,14 @@ fun LiveWorkoutChart(
         )
         drawPath(
             path = path,
-            color = Color(0xFF6D4CC3),
+            color = Color(0xFF10B981),
             style = Stroke(width = 6f, cap = StrokeCap.Round)
         )
         val lastIndex = values.lastIndex
         val lastValue = values.lastOrNull() ?: 0f
         val cx = if (lastIndex <= 0) 0f else size.width
         val cy = size.height - (lastValue / maxValue).coerceIn(0f, 1f) * size.height
-        drawCircle(Color(0x336D4CC3), radius = 18f, center = Offset(cx, cy))
-        drawCircle(Color(0xFF6D4CC3), radius = 8f, center = Offset(cx, cy))
+        drawCircle(Color(0x3310B981), radius = 18f, center = Offset(cx, cy))
+        drawCircle(Color(0xFF10B981), radius = 8f, center = Offset(cx, cy))
     }
 }

@@ -94,13 +94,22 @@ class NativeRepCounter(private val context: Context) {
     private fun copyAssetToInternal(assetPath: String): File? {
         val fileName = assetPath.substringAfterLast('/')
         val target = File(context.filesDir, fileName)
-        if (target.exists() && target.length() > 0L) {
+        // 每次 APK 更新后 assets 里的模型可能已换（文件名、大小都可能不变，
+        // 例如重训后的 rep_counter.mnn），必须以包安装时间为版本标记强制刷新，
+        // 否则旧缓存模型会一直生效。
+        val apkUpdateTime = try {
+            context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
+        } catch (t: Throwable) {
+            0L
+        }
+        if (target.exists() && target.length() > 0L && target.lastModified() >= apkUpdateTime) {
             return target
         }
         return try {
             context.assets.open(assetPath).use { input ->
                 target.outputStream().use { output -> input.copyTo(output) }
             }
+            target.setLastModified(maxOf(System.currentTimeMillis(), apkUpdateTime))
             target
         } catch (t: Throwable) {
             Log.e(TAG, "copyAssetToInternal failed for $assetPath", t)

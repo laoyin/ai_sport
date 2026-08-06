@@ -84,7 +84,7 @@ object VideoFrameSampler {
                 val frame = retriever.getFrameAtTime(timeMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST)
                     ?: continue
                 val normalized = normalizeFrame(frame)
-                val estimate = poseEstimator.estimate(normalized)
+                val estimate = poseEstimator.estimateTemporal(normalized, timeMs)
                 sampledPoseFrames += SampledPoseFrame(
                     timeMs = timeMs,
                     bitmap = createPreviewBitmap(normalized),

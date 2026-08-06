@@ -1,29 +1,52 @@
 package com.aisport.ui.screens
 
 import android.graphics.Bitmap
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.aisport.exercise.ExerciseFrameSample
+import com.aisport.ui.CopyProvider
+import com.aisport.ui.components.EnterAnimation
 import com.aisport.ui.components.PrimaryActionButton
 import com.aisport.ui.components.ProductSectionHeading
+import com.aisport.ui.components.StatChip
+import com.aisport.ui.reportHeadline
+import com.aisport.ui.theme.SportColors
+import com.aisport.ui.theme.SportShapes
 import com.aisport.video.VideoMotionSummary
 import com.aisport.vision.SportAnalysis
 import com.aisport.workout.WorkoutInsights
@@ -37,86 +60,284 @@ fun ReportScreen(
     poster: Bitmap?,
     bestFrame: Bitmap?,
     timeline: Bitmap?,
+    text: CopyProvider,
+    format: (String, Array<out Any>) -> String,
     onShare: () -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        ProductSectionHeading("YOUR PROGRESS", "Every set becomes a story", "Review your motion, see your quality score, and share a polished workout moment.")
-        if (motionSummary == null && analysis == null) {
-            EmptyReportCard()
-            return@Column
+        EnterAnimation {
+            ProductSectionHeading(
+                eyebrow = text("report_eyebrow", "YOUR PROGRESS"),
+                title = text("report_title", "Every set becomes a story"),
+                body = text(
+                    "report_body",
+                    "Review your motion, see your quality score, and share a polished workout moment."
+                )
+            )
         }
-        val metrics = WorkoutInsights.buildSummary(motionSummary, samples, fallbackQuality, analysis?.sportType)
-        val reps = motionSummary?.repetitionCount ?: analysis?.repetitionCount ?: 0
-        val qualityScore = qualityScore(motionSummary?.confidence ?: analysis?.confidence?.toFloat() ?: 0f, fallbackQuality, reps)
-        AchievementCard(reps, motionSummary?.inferredSportType ?: analysis?.sportType.orEmpty(), qualityScore, metrics.durationMs, metrics.calories, metrics.averageRepSeconds)
-        CoachAdviceCard(analysis?.postureAdvice?.ifBlank { metrics.advice } ?: metrics.advice, qualityScore)
-        ReportPreview("Share-ready workout card", poster)
-        if (bestFrame != null) ReportPreview("Best action moment", bestFrame)
-        if (timeline != null) ReportPreview("Motion timeline", timeline)
-        PrimaryActionButton("Share my achievement", poster != null, Modifier.fillMaxWidth(), onShare)
+        if (motionSummary == null && analysis == null) {
+            EnterAnimation(delayMs = 60) { EmptyReportCard(text) }
+        } else {
+            val metrics = WorkoutInsights.buildSummary(motionSummary, samples, fallbackQuality, analysis?.sportType)
+            val reps = motionSummary?.repetitionCount ?: analysis?.repetitionCount ?: 0
+            val qualityScore = qualityScore(
+                motionSummary?.confidence ?: analysis?.confidence?.toFloat() ?: 0f,
+                fallbackQuality,
+                reps
+            )
+            EnterAnimation(delayMs = 60) {
+                AchievementCard(
+                    text = text,
+                    format = format,
+                    reps = reps,
+                    sportType = motionSummary?.inferredSportType ?: analysis?.sportType.orEmpty(),
+                    quality = qualityScore,
+                    durationMs = metrics.durationMs,
+                    calories = metrics.calories,
+                    pace = metrics.averageRepSeconds,
+                    paceValue = WorkoutInsights.formatPace(metrics.averageRepSeconds)
+                )
+            }
+            EnterAnimation(delayMs = 120) {
+                CoachAdviceCard(
+                    advice = analysis?.postureAdvice?.ifBlank { metrics.advice } ?: metrics.advice,
+                    quality = qualityScore,
+                    text = text
+                )
+            }
+            EnterAnimation(delayMs = 180) {
+                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    poster?.let { ReportPreview(text("report_card_poster", "Share-ready workout card"), it) }
+                    bestFrame?.let { ReportPreview(text("report_card_best", "Best action moment"), it) }
+                    timeline?.let { ReportPreview(text("report_card_timeline", "Motion timeline"), it) }
+                }
+            }
+            PrimaryActionButton(
+                label = text("report_share", "Share my achievement"),
+                enabled = poster != null,
+                modifier = Modifier.fillMaxWidth(),
+                leadingIcon = Icons.Rounded.Share,
+                onClick = onShare
+            )
+        }
     }
 }
 
 @Composable
-private fun AchievementCard(reps: Int, sportType: String, quality: Int, durationMs: Long, calories: Float, pace: Float) {
-    Card(shape = RoundedCornerShape(30.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFF10243C))) {
-        Column(modifier = Modifier.padding(22.dp), verticalArrangement = Arrangement.spacedBy(13.dp)) {
-            Text("SESSION COMPLETE", color = Color(0xFF9BE7CF), fontWeight = FontWeight.ExtraBold, fontSize = 11.sp)
-            Text(if (reps > 0) "You showed up and moved." else "Your next set is waiting.", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 25.sp)
-            Text(sportType.replace('_', ' ').replaceFirstChar { it.uppercase() }, color = Color(0xFFD7E9E4), fontSize = 14.sp)
-            Text(reps.toString(), color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 70.sp, lineHeight = 70.sp)
-            Text("REPETITIONS", color = Color(0xFF9BE7CF), fontWeight = FontWeight.ExtraBold, fontSize = 11.sp)
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                ReportMetric("QUALITY", "$quality / 100", Modifier.weight(1f))
-                ReportMetric("TIME", WorkoutInsights.formatDuration(durationMs), Modifier.weight(1f))
+private fun AchievementCard(
+    text: CopyProvider,
+    format: (String, Array<out Any>) -> String,
+    reps: Int,
+    sportType: String,
+    quality: Int,
+    durationMs: Long,
+    calories: Float,
+    pace: Float,
+    paceValue: String
+) {
+    Card(
+        shape = RoundedCornerShape(SportShapes.Hero),
+        colors = CardDefaults.cardColors(containerColor = SportColors.Navy)
+    ) {
+        Column(modifier = Modifier.padding(22.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    Text(
+                        text("report_session", "SESSION COMPLETE"),
+                        color = SportColors.BrandGlow,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 11.sp
+                    )
+                    Text(
+                        reportHeadline(text, reps, pace),
+                        color = Color.White,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 22.sp,
+                        lineHeight = 26.sp
+                    )
+                    Text(
+                        sportType.replace('_', ' ').replaceFirstChar { it.uppercase() },
+                        color = SportColors.NavySoft,
+                        fontSize = 13.sp
+                    )
+                }
+                QualityRing(quality, Modifier.padding(start = 12.dp))
+            }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.Bottom,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(reps.toString(), color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 60.sp, lineHeight = 62.sp)
+                Text(
+                    text("report_reps_label", "REPETITIONS"),
+                    color = SportColors.BrandGlow,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 11.sp,
+                    modifier = Modifier.padding(bottom = 10.dp)
+                )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                ReportMetric("ENERGY", WorkoutInsights.formatCalories(calories), Modifier.weight(1f))
-                ReportMetric("PACE", WorkoutInsights.formatPace(pace), Modifier.weight(1f))
+                ReportMetric(text("metric_time", "TIME"), WorkoutInsights.formatDuration(durationMs), Modifier.weight(1f))
+                ReportMetric(text("metric_energy", "ENERGY"), WorkoutInsights.formatCalories(calories), Modifier.weight(1f))
+                ReportMetric(text("metric_pace", "PACE"), paceValue, Modifier.weight(1f))
             }
+        }
+    }
+}
+
+@Composable
+private fun QualityRing(quality: Int, modifier: Modifier = Modifier) {
+    val animated by animateFloatAsState(targetValue = quality / 100f, animationSpec = tween(900), label = "quality_ring")
+    val ringColor = when {
+        quality >= 85 -> SportColors.BrandGlow
+        quality >= 70 -> SportColors.Brand
+        else -> SportColors.Amber
+    }
+    Box(modifier = modifier.size(86.dp), contentAlignment = Alignment.Center) {
+        Canvas(modifier = Modifier.size(86.dp)) {
+            val stroke = 9.dp.toPx()
+            val inset = stroke / 2f
+            val arcSize = Size(size.width - stroke, size.height - stroke)
+            drawArc(
+                color = Color.White.copy(alpha = 0.14f),
+                startAngle = 0f,
+                sweepAngle = 360f,
+                useCenter = false,
+                topLeft = Offset(inset, inset),
+                size = arcSize,
+                style = Stroke(stroke)
+            )
+            drawArc(
+                color = ringColor,
+                startAngle = -90f,
+                sweepAngle = 360f * animated,
+                useCenter = false,
+                topLeft = Offset(inset, inset),
+                size = arcSize,
+                style = Stroke(stroke, cap = StrokeCap.Round)
+            )
+        }
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(quality.toString(), color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 26.sp, lineHeight = 28.sp)
+            Text("SCORE", color = SportColors.NavySoft, fontSize = 8.sp, fontWeight = FontWeight.ExtraBold)
         }
     }
 }
 
 @Composable
 private fun ReportMetric(label: String, value: String, modifier: Modifier) {
-    Card(modifier = modifier, shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = Color.White.copy(alpha = 0.12f))) {
-        Column(modifier = Modifier.padding(11.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(label, color = Color(0xFFB7D8D1), fontSize = 9.sp, fontWeight = FontWeight.ExtraBold)
-            Text(value, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+    Card(
+        modifier = modifier,
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.White.copy(alpha = 0.10f))
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 11.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(label, color = SportColors.NavySoft, fontSize = 9.sp, fontWeight = FontWeight.ExtraBold)
+            Text(value, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1)
         }
     }
 }
 
 @Composable
-private fun CoachAdviceCard(advice: String, quality: Int) {
-    Card(shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFFF0F8F5))) {
+private fun CoachAdviceCard(advice: String, quality: Int, text: CopyProvider) {
+    Card(
+        shape = RoundedCornerShape(SportShapes.Sheet),
+        colors = CardDefaults.cardColors(containerColor = SportColors.BrandSoft)
+    ) {
         Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("AI COACH", color = Color(0xFF0F766E), fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
-            Text(if (quality >= 80) "Strong session. Keep this rhythm." else "One adjustment for your next set", color = Color(0xFF111827), fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
-            Text(advice, color = Color(0xFF475569), lineHeight = 21.sp)
-            Text("Analysis happened privately on your phone.", color = Color(0xFF0F766E), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(modifier = Modifier.size(8.dp).background(SportColors.BrandDark, CircleShape))
+                Text(text("coach_kicker", "AI COACH"), color = SportColors.BrandDark, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+            }
+            Text(
+                if (quality >= 80) {
+                    text("coach_great_title", "Strong session. Keep this rhythm.")
+                } else {
+                    text("coach_adjust_title", "One adjustment for your next set")
+                },
+                color = SportColors.Ink,
+                fontSize = 19.sp,
+                fontWeight = FontWeight.ExtraBold
+            )
+            Text(advice, color = SportColors.InkSecondary, lineHeight = 21.sp)
+            Text(
+                text("coach_privacy", "Analysis happened privately on your phone."),
+                color = SportColors.BrandDark,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold
+            )
         }
     }
 }
 
 @Composable
-private fun ReportPreview(title: String, bitmap: Bitmap?) {
-    if (bitmap == null) return
-    Card(shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = Color.White)) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(title, color = Color(0xFF111827), fontWeight = FontWeight.Bold)
-            Image(bitmap = bitmap.asImageBitmap(), contentDescription = title, modifier = Modifier.fillMaxWidth().height(300.dp).background(Color(0xFFF8FAFC), RoundedCornerShape(18.dp)), contentScale = ContentScale.Fit)
+private fun ReportPreview(title: String, bitmap: Bitmap) {
+    Card(
+        shape = RoundedCornerShape(SportShapes.Sheet),
+        colors = CardDefaults.cardColors(containerColor = SportColors.Surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(title, color = SportColors.Ink, fontWeight = FontWeight.Bold)
+            Image(
+                bitmap = bitmap.asImageBitmap(),
+                contentDescription = title,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(300.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(SportColors.SurfaceAlt),
+                contentScale = ContentScale.Fit
+            )
         }
     }
 }
 
 @Composable
-private fun EmptyReportCard() {
-    Card(shape = RoundedCornerShape(28.dp), colors = CardDefaults.cardColors(containerColor = Color.White)) {
-        Column(modifier = Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("No workout report yet", color = Color(0xFF111827), fontSize = 22.sp, fontWeight = FontWeight.ExtraBold)
-            Text("Complete a live workout to see your movement quality, calories and share-ready achievement card.", color = Color(0xFF64748B), lineHeight = 21.sp)
+private fun EmptyReportCard(text: CopyProvider) {
+    Card(
+        shape = RoundedCornerShape(SportShapes.Card),
+        colors = CardDefaults.cardColors(containerColor = SportColors.Surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(26.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(56.dp)
+                    .background(SportColors.BrandSoft, RoundedCornerShape(18.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Rounded.Share,
+                    contentDescription = null,
+                    tint = SportColors.BrandDark,
+                    modifier = Modifier.size(26.dp)
+                )
+            }
+            Text(
+                text("report_empty_title", "No workout report yet"),
+                color = SportColors.Ink,
+                fontSize = 21.sp,
+                fontWeight = FontWeight.ExtraBold
+            )
+            Text(
+                text(
+                    "report_empty_body",
+                    "Complete a live workout to see your movement quality, calories and share-ready achievement card."
+                ),
+                color = SportColors.InkSecondary,
+                lineHeight = 21.sp,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+            )
         }
     }
 }

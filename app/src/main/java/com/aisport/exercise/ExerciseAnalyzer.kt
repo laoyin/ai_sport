@@ -34,6 +34,16 @@ object ExerciseAnalyzer {
     private const val PUSH_UP_UP_ANGLE = 155f
     private const val PUSH_UP_DOWN_ANGLE = 100f
 
+    // Confidence gating: frames below this person score are dropped before
+    // counting. 0.15 let half-occluded / misdetected frames poison the angle
+    // series and create phantom reps; 0.25 is the reliability floor.
+    private const val MIN_VALID_SCORE = 0.25f
+
+    // Exit hysteresis margin: once the state machine enters down/up, the
+    // angle must cross the threshold by this margin before leaving, which
+    // prevents boundary flicker from double counting.
+    private const val HYSTERESIS_MARGIN = 6f
+
     fun buildFrameSample(timeMs: Long, estimate: PoseEstimate): ExerciseFrameSample {
         return ExerciseFrameSample(
             timeMs = timeMs,
@@ -55,7 +65,7 @@ object ExerciseAnalyzer {
     }
 
     fun analyze(samples: List<ExerciseFrameSample>, forcedSportType: String = "auto"): VideoMotionSummary {
-        val valid = samples.filter { it.score >= 0.15f }
+        val valid = samples.filter { it.score >= MIN_VALID_SCORE }
         if (valid.size < 4) {
             return VideoMotionSummary(
                 inferredSportType = "unknown",
@@ -111,7 +121,7 @@ object ExerciseAnalyzer {
     )
 
     private fun analyzeSquat(valid: List<ExerciseFrameSample>): ExerciseStats {
-        val angles = smooth(valid.map { it.squatAngle.safeAngle() })
+        val angles = smooth(median3(valid.map { it.squatAngle.safeAngle() }))
         val angleReps = countByStateMachine(
             angles = angles,
             downThreshold = SQUAT_DOWN_ANGLE,
@@ -163,7 +173,7 @@ object ExerciseAnalyzer {
     }
 
     private fun analyzePushup(valid: List<ExerciseFrameSample>): ExerciseStats {
-        val angles = smooth(valid.map { it.pushupAngle.safeAngle() })
+        val angles = smooth(median3(valid.map { it.pushupAngle.safeAngle() }))
         val bentArmSignal = angles.map { (180f - it).coerceAtLeast(0f) }
         val angleReps = countByStateMachine(
             angles = angles,
@@ -225,7 +235,7 @@ object ExerciseAnalyzer {
     ): Int {
         if (angles.size < 5) return 0
 
-        val smoothed = smooth(angles)
+        val smoothed = smooth(median3(angles))
         val minAngle = smoothed.minOrNull() ?: return 0
         val maxAngle = smoothed.maxOrNull() ?: return 0
         if (maxAngle - minAngle < 18f) return 0
@@ -247,6 +257,11 @@ object ExerciseAnalyzer {
             } else if (angle >= upThreshold) {
                 upStreak += 1
                 downStreak = 0
+            } else if (downStreak > 0 && angle <= downThreshold + HYSTERESIS_MARGIN) {
+                // Hysteresis band: hovering just above the down threshold does
+                // not break an in-progress down streak (boundary flicker).
+            } else if (upStreak > 0 && angle >= upThreshold - HYSTERESIS_MARGIN) {
+                // Same protection near the up threshold.
             } else {
                 downStreak = 0
                 upStreak = 0
@@ -312,6 +327,10 @@ object ExerciseAnalyzer {
             } else if (value <= lower) {
                 upStreak += 1
                 downStreak = 0
+            } else if (downStreak > 0 && value >= upper - HYSTERESIS_MARGIN) {
+                // Hysteresis band near the adaptive upper threshold.
+            } else if (upStreak > 0 && value <= lower + HYSTERESIS_MARGIN) {
+                // Hysteresis band near the adaptive lower threshold.
             } else {
                 downStreak = 0
                 upStreak = 0
@@ -340,6 +359,21 @@ object ExerciseAnalyzer {
             val curr = values[index]
             val next = values.getOrElse(index + 1) { values[index] }
             (prev + curr + next) / 3f
+        }
+    }
+
+    /**
+     * Width-3 median filter: removes single-frame angle spikes (a misdetected
+     * keypoint for one frame) without phase lag, which a moving average alone
+     * cannot do. Applied before [smooth] in the counting pipelines.
+     */
+    private fun median3(values: List<Float>): List<Float> {
+        if (values.size < 3) return values
+        return values.indices.map { index ->
+            val prev = values.getOrElse(index - 1) { values[index] }
+            val curr = values[index]
+            val next = values.getOrElse(index + 1) { values[index] }
+            listOf(prev, curr, next).sorted()[1]
         }
     }
 

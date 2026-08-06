@@ -34,20 +34,24 @@ object PoseDebugRenderer {
         maxWidth: Int = 420,
         withHeader: Boolean = true
     ): Bitmap {
-        val rendered = if (withHeader) {
-            render(source, poseEstimate, sourceLabel)
+        // 先缩到目标宽度再 copy+绘制: 旧实现先在 640 宽源图上做全尺寸 copy 和
+        // 骨架绘制、再缩小，实时流每帧浪费 ~2MB 临时位图和一半绘制时间。
+        val base = if (source.width > maxWidth) {
+            val scaledHeight = (source.height * (maxWidth / source.width.toFloat())).toInt().coerceAtLeast(1)
+            Bitmap.createScaledBitmap(source, maxWidth, scaledHeight, true)
         } else {
-            renderOverlayOnly(source, poseEstimate)
+            source
         }
-        if (rendered.width <= maxWidth) {
-            return rendered
+        val result = base.copy(Bitmap.Config.ARGB_8888, true)
+        val canvas = Canvas(result)
+        if (withHeader) {
+            drawHeader(canvas, result.width.toFloat(), poseEstimate, sourceLabel)
         }
-        val scaledHeight = (rendered.height * (maxWidth / rendered.width.toFloat())).toInt().coerceAtLeast(1)
-        val scaled = Bitmap.createScaledBitmap(rendered, maxWidth, scaledHeight, true)
-        if (scaled !== rendered) {
-            rendered.recycle()
+        poseEstimate?.let { drawPoseOverlay(canvas, result.width.toFloat(), result.height.toFloat(), it) }
+        if (base !== source) {
+            base.recycle()
         }
-        return scaled
+        return result
     }
 
     private fun drawHeader(
@@ -123,6 +127,11 @@ object PoseDebugRenderer {
             color = Color.parseColor("#F97316")
         }
         val pointRadius = (sourceWidth.coerceAtMost(sourceHeight) * 0.012f).coerceAtLeast(6f)
+        val indexPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = (pointRadius * 1.8f).coerceAtLeast(18f)
+            isFakeBoldText = true
+        }
 
         for ((start, end) in poseEstimate.skeletonEdges) {
             val p1 = poseEstimate.keypoints.getOrNull(start) ?: continue
@@ -134,11 +143,6 @@ object PoseDebugRenderer {
         poseEstimate.keypoints.forEachIndexed { index, point ->
             if (point.confidence < 0.05f) return@forEachIndexed
             canvas.drawCircle(point.x, point.y, pointRadius, pointPaint)
-            val indexPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.WHITE
-                textSize = (pointRadius * 1.8f).coerceAtLeast(18f)
-                isFakeBoldText = true
-            }
             val bounds = Rect()
             val text = index.toString()
             indexPaint.getTextBounds(text, 0, text.length, bounds)

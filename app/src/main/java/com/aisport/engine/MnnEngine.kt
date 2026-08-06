@@ -18,20 +18,27 @@ class MnnEngine(private val context: Context) {
         }
     }
 
+    private val nativeLock = Any()
     private var nativeHandle: Long = 0L
     private var initialized = false
 
     fun loadModelBundle(assetDirName: String, configFileName: String = "config.json"): Boolean {
         return try {
-            val bundleDir = copyAssetDirectoryToInternalStorage(assetDirName) ?: return false
-            val configFile = File(bundleDir, configFileName)
-            if (!configFile.exists()) {
-                Log.e(TAG, "Missing config file: ${configFile.absolutePath}")
-                return false
+            synchronized(nativeLock) {
+                // 幂等保护: 重复调用(Activity 重建)直接复用已加载的模型, 避免句柄泄漏与重复加载。
+                if (initialized && nativeHandle != 0L) {
+                    return true
+                }
+                val bundleDir = copyAssetDirectoryToInternalStorage(assetDirName) ?: return false
+                val configFile = File(bundleDir, configFileName)
+                if (!configFile.exists()) {
+                    Log.e(TAG, "Missing config file: ${configFile.absolutePath}")
+                    return false
+                }
+                nativeHandle = nativeInit(configFile.absolutePath)
+                initialized = nativeHandle != 0L
+                initialized
             }
-            nativeHandle = nativeInit(configFile.absolutePath)
-            initialized = nativeHandle != 0L
-            initialized
         } catch (t: Throwable) {
             Log.e(TAG, "loadModelBundle failed", t)
             false
@@ -39,11 +46,15 @@ class MnnEngine(private val context: Context) {
     }
 
     fun runInference(imagePath: String, prompt: String): String? {
-        if (!initialized || nativeHandle == 0L) {
-            return null
-        }
         return try {
-            nativeRunInference(nativeHandle, imagePath, prompt)
+            // 与 release() 互斥: 防止 Activity 销毁时 native 上下文在推理途中被删除(use-after-free)。
+            synchronized(nativeLock) {
+                if (!initialized || nativeHandle == 0L) {
+                    null
+                } else {
+                    nativeRunInference(nativeHandle, imagePath, prompt)
+                }
+            }
         } catch (t: Throwable) {
             Log.e(TAG, "runInference failed", t)
             null
@@ -53,15 +64,17 @@ class MnnEngine(private val context: Context) {
     fun isReady(): Boolean = initialized && nativeHandle != 0L
 
     fun release() {
-        if (nativeHandle != 0L) {
-            try {
-                nativeRelease(nativeHandle)
-            } catch (t: Throwable) {
-                Log.w(TAG, "nativeRelease failed", t)
+        synchronized(nativeLock) {
+            if (nativeHandle != 0L) {
+                try {
+                    nativeRelease(nativeHandle)
+                } catch (t: Throwable) {
+                    Log.w(TAG, "nativeRelease failed", t)
+                }
             }
+            nativeHandle = 0L
+            initialized = false
         }
-        nativeHandle = 0L
-        initialized = false
     }
 
     private fun copyAssetDirectoryToInternalStorage(assetDirName: String): File? {
