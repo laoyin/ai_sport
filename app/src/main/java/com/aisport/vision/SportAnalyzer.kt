@@ -33,29 +33,13 @@ class SportAnalyzer(private val cacheDir: File, private val mnnEngine: MnnEngine
     companion object {
         private const val TAG = "SportAnalyzer"
 
+        // 端侧 token 精简版：模型只输出视觉判断类字段（~75 tokens），
+        // reps/stage/title/slogan 由本地流水线实测值拼装，避免无效 decode 等待。
         private const val SPORT_PROMPT = """
-You are an AI sports poster assistant.
-Analyze the single-person sports image and return JSON only.
-
-Output format:
-{
-  "sport_type": "squat | jumping_jack | push_up | lunge | plank | running | yoga | unknown",
-  "summary_title": "short Chinese title, under 12 chars",
-  "repetition_count": 0,
-  "stage": "one short phrase about current movement stage",
-  "pose_quality": "excellent | good | fair | needs_attention | unknown",
-  "highlight": "one short Chinese sentence about the strongest visible point",
-  "risk_tip": "one short Chinese sentence about a visible risk or improvement suggestion",
-  "slogan": "one energetic Chinese slogan for a shareable poster",
-  "confidence": 0.0
-}
-
-Rules:
-1. Return JSON only.
-2. Focus only on what is visible in the image.
-3. If repetition count cannot be inferred from a single image, return 1 when a clear action frame is visible, otherwise 0.
-4. Do not invent medical diagnosis.
-5. Prefer concise Chinese text.
+You are an AI sports coach.
+Analyze the movement in the image together with the measured context below. Return JSON only:
+{"sport_type":"squat|jumping_jack|push_up|lunge|plank|running|yoga|unknown","pose_quality":"excellent|good|fair|needs_attention|unknown","highlight":"one short Chinese sentence","risk_tip":"one short Chinese sentence","confidence":0.0}
+Rules: return JSON only; ground every claim in visible evidence or measured context; never invent medical diagnosis; keep Chinese text short.
 """
     }
 
@@ -92,7 +76,6 @@ Rules:
 
             Important rules for this request:
             - If local multi-frame pipeline says squat or push_up with confidence >= 0.50, do not output running.
-            - Prefer local inferred repetition count over single-image guessing.
             """.trimIndent()
         }.orEmpty()
         val coachingHint = if (coachEvents.isEmpty()) "" else {
@@ -139,13 +122,9 @@ Rules:
             val obj = JSONObject(json)
             SportAnalysis(
                 sportType = obj.optString("sport_type"),
-                summaryTitle = obj.optString("summary_title"),
-                repetitionCount = obj.optInt("repetition_count", 0),
-                stage = obj.optString("stage"),
                 poseQuality = obj.optString("pose_quality", "unknown"),
                 highlight = obj.optString("highlight"),
                 riskTip = obj.optString("risk_tip"),
-                slogan = obj.optString("slogan"),
                 confidence = obj.optDouble("confidence", 0.0),
                 rawJson = json
             )
@@ -155,73 +134,51 @@ Rules:
         }
     }
 
+    // 精简版拼装：模型只负责视觉判断（sport/quality/highlight/risk），
+    // 计数/阶段/标题/口号全部来自本地实测或模板，不消耗 decode token。
     private fun mergeWithHints(
         analysis: SportAnalysis,
         poseEstimate: PoseEstimate?,
         motionSummary: VideoMotionSummary?
     ): SportAnalysis {
-        if (motionSummary == null) {
-            return analysis
+        val localSport = motionSummary?.inferredSportType
+        val localResolved = localSport in setOf("squat", "push_up") &&
+            (motionSummary?.confidence ?: 0f) >= 0.5f
+        val sportType = when {
+            localResolved -> localSport!!
+            analysis.sportType.isNotBlank() -> analysis.sportType
+            else -> "unknown"
         }
-        val localSport = motionSummary.inferredSportType
-        val localResolved = localSport in setOf("squat", "push_up") && motionSummary.confidence >= 0.5f
-        if (!localResolved) {
-            val metrics = WorkoutInsights.buildSummary(motionSummary, emptyList(), poseEstimate?.qualityHint, analysis.sportType)
-            return if (analysis.poseQuality == "unknown" && poseEstimate != null) {
-                analysis.copy(
-                    poseQuality = poseEstimate.qualityHint,
-                    durationMs = metrics.durationMs,
-                    avgRepSeconds = metrics.averageRepSeconds,
-                    calories = metrics.calories,
-                    bestShotLabel = metrics.bestShotLabel,
-                    postureAdvice = metrics.advice
-                )
-            } else {
-                analysis.copy(
-                    durationMs = metrics.durationMs,
-                    avgRepSeconds = metrics.averageRepSeconds,
-                    calories = metrics.calories,
-                    bestShotLabel = metrics.bestShotLabel,
-                    postureAdvice = metrics.advice
-                )
-            }
-        }
-
-        val titleBase = when (localSport) {
+        val reps = motionSummary?.repetitionCount
+            ?: if (poseEstimate != null && !poseEstimate.placeholder) 1 else 0
+        val titleBase = when (sportType) {
             "push_up" -> "俯卧撑"
-            else -> "深蹲"
+            "squat" -> "深蹲"
+            else -> "运动动作"
         }
-        val title = when {
-            analysis.summaryTitle.contains("深蹲") || analysis.summaryTitle.contains("俯卧撑") -> analysis.summaryTitle
-            motionSummary.repetitionCount > 1 -> "${titleBase}${motionSummary.repetitionCount}次"
-            else -> "${titleBase}动作"
+        val title = if (reps > 1) "${titleBase}${reps}次" else "${titleBase}分析"
+        val slogan = if (sportType == "push_up") "稳住节奏，撑出力量。" else "稳住核心，蹲出力量。"
+        val metrics = motionSummary?.let {
+            WorkoutInsights.buildSummary(it, emptyList(), poseEstimate?.qualityHint, sportType)
         }
-        val highlight = if (analysis.highlight.isBlank()) {
-            "视频多帧姿态分析显示这是连续${titleBase}动作。"
-        } else {
-            analysis.highlight
-        }
-        val slogan = if (analysis.slogan.isBlank()) {
-            if (localSport == "push_up") "稳住节奏，撑出力量。" else "稳住核心，蹲出力量。"
-        } else {
-            analysis.slogan
-        }
-        val metrics = WorkoutInsights.buildSummary(motionSummary, emptyList(), poseEstimate?.qualityHint, localSport)
         return analysis.copy(
-            sportType = localSport,
-            repetitionCount = motionSummary.repetitionCount,
-            stage = motionSummary.stageHint.ifBlank { analysis.stage },
-            poseQuality = poseEstimate?.qualityHint ?: analysis.poseQuality,
+            sportType = sportType,
+            repetitionCount = reps,
+            stage = motionSummary?.stageHint.orEmpty(),
+            poseQuality = if (analysis.poseQuality != "unknown") analysis.poseQuality
+                else poseEstimate?.qualityHint ?: "unknown",
             summaryTitle = title,
-            highlight = highlight,
-            riskTip = if (analysis.riskTip.isBlank()) metrics.advice else analysis.riskTip,
+            highlight = analysis.highlight.ifBlank {
+                if (localResolved) "视频多帧姿态分析显示这是连续${titleBase}动作。" else ""
+            },
+            riskTip = analysis.riskTip.ifBlank { metrics?.advice.orEmpty() },
             slogan = slogan,
-            confidence = maxOf(analysis.confidence, motionSummary.confidence.toDouble()),
-            durationMs = metrics.durationMs,
-            avgRepSeconds = metrics.averageRepSeconds,
-            calories = metrics.calories,
-            bestShotLabel = metrics.bestShotLabel,
-            postureAdvice = metrics.advice
+            confidence = maxOf(analysis.confidence, motionSummary?.confidence?.toDouble() ?: 0.0),
+            durationMs = metrics?.durationMs ?: 0L,
+            avgRepSeconds = metrics?.averageRepSeconds ?: 0f,
+            calories = metrics?.calories ?: 0f,
+            bestShotLabel = metrics?.bestShotLabel.orEmpty(),
+            postureAdvice = metrics?.advice.orEmpty()
         )
     }
 }

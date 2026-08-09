@@ -6,6 +6,7 @@
 ## Open Source
 
 - GitHub: [https://github.com/laoyin/ai_sport](https://github.com/laoyin/ai_sport)
+- 产品官网: [https://laoyin.github.io/ai_sport/](https://laoyin.github.io/ai_sport/)
 
 ## APP 页面
 

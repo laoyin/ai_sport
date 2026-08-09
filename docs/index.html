@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="AI Sport - 完全运行在手机端的 AI 运动教练">
+  <meta name="theme-color" content="#10120f">
+  <title>AI Sport | 手机上的端侧 AI 运动教练</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700;900&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="nav-wrap">
+    <nav class="nav" aria-label="主导航">
+      <a class="brand" href="#top"><span class="brand-mark">AI</span> SPORT</a>
+      <div class="nav-links">
+        <a href="#experience">产品体验</a>
+        <a href="#technology">核心技术</a>
+        <a href="#results">端侧性能</a>
+      </div>
+      <a class="nav-cta" href="https://github.com/laoyin/ai_sport">查看源码 <span>↗</span></a>
+    </nav>
+  </header>
+
+  <main id="top">
+    <section class="hero section-shell">
+      <div class="hero-copy reveal">
+        <p class="eyebrow"><span class="status-dot"></span> ON-DEVICE AI · PRIVACY FIRST</p>
+        <h1>把专业 AI 教练<br><em>装进手机。</em></h1>
+        <p class="hero-lead">看得懂动作，数得准次数，喊得出纠正，答得了问题。无需上传视频，一部 Android 手机完成实时感知、运动理解与专业复盘。</p>
+        <div class="hero-actions">
+          <a class="button primary" href="#experience">探索产品</a>
+          <a class="button secondary" href="https://github.com/laoyin/ai_sport">GitHub Repository ↗</a>
+        </div>
+        <div class="hero-proof">
+          <div><strong>100%</strong><span>端侧推理</span></div>
+          <div><strong>4</strong><span>AI 模型协同</span></div>
+          <div><strong>&lt; 1s</strong><span>实时动作反馈</span></div>
+        </div>
+      </div>
+
+      <div class="hero-visual reveal delay-1">
+        <div class="signal signal-a"></div>
+        <div class="signal signal-b"></div>
+        <div class="phone phone-main">
+          <div class="phone-bar"><span>AI SPORT</span><i></i></div>
+          <img src="assets/app-live.jpg" alt="AI Sport 实时运动训练界面">
+        </div>
+        <div class="floating-chip chip-local"><b>LOCAL</b><span>视频不上传</span></div>
+        <div class="floating-chip chip-score"><b>92</b><span>动作质量</span></div>
+      </div>
+    </section>
+
+    <section class="statement">
+      <div class="statement-track">
+        <span>实时姿态</span><i>×</i><span>智能计数</span><i>×</i><span>语音教练</span><i>×</i><span>多帧复盘</span><i>×</i><span>隐私计算</span>
+      </div>
+    </section>
+
+    <section id="experience" class="section-shell experience">
+      <div class="section-heading reveal">
+        <p class="eyebrow">01 · PRODUCT EXPERIENCE</p>
+        <h2>不是计数器，<br>是一位真正理解动作的教练。</h2>
+      </div>
+
+      <div class="feature-grid">
+        <article class="feature feature-large reveal">
+          <div class="feature-copy">
+            <span class="number">01</span>
+            <h3>实时看懂每一次动作</h3>
+            <p>摄像头画面上实时叠加人体骨架，自动识别俯卧撑、深蹲等动作阶段，同步显示次数、节奏、热量和动作质量。</p>
+            <ul><li>防误触发状态机</li><li>关键点时序平滑</li><li>异常取景门控</li></ul>
+          </div>
+          <div class="feature-media"><img src="assets/app-live.jpg" alt="实时姿态与计数"></div>
+        </article>
+
+        <article class="feature feature-dark reveal">
+          <span class="number">02</span>
+          <h3>不用碰手机的语音教练</h3>
+          <p>训练中呼唤“教练”，即可查询次数、询问动作或结束训练。离线 ASR、智能问答与 TTS 播报形成自然交互闭环。</p>
+          <div class="voice-wave" aria-hidden="true">
+            <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+          </div>
+          <blockquote>“教练，我的动作怎么样？”</blockquote>
+        </article>
+
+        <article class="feature feature-accent reveal delay-1">
+          <span class="number">03</span>
+          <h3>训练结束，理解才刚开始</h3>
+          <p>Qwen3-VL 结合多张关键帧和结构化运动摘要，生成问题证据、动作建议和下一次训练计划。</p>
+          <div class="score-ring"><span>92<small>FORM</small></span></div>
+        </article>
+
+        <article class="feature feature-report reveal">
+          <div class="feature-copy">
+            <span class="number">04</span>
+            <h3>每次训练，都成为成长记录</h3>
+            <p>自动生成次数、时长、节奏、卡路里、最佳动作截图和 AI 建议，让用户看见长期进步，也能一键分享运动战报。</p>
+          </div>
+          <div class="report-stack">
+            <img src="assets/app-home.jpg" alt="AI Sport 产品首页">
+            <img src="assets/app-report.jpg" alt="AI Sport 运动战报">
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <section id="technology" class="technology">
+      <div class="section-shell">
+        <div class="section-heading light reveal">
+          <p class="eyebrow">02 · TECHNOLOGY STACK</p>
+          <h2>四层智能协作，<br>全链路运行在手机端。</h2>
+          <p>轻量模型负责实时，视觉大模型负责理解。不是简单堆叠模型，而是为运动场景设计的端侧 AI 系统。</p>
+        </div>
+
+        <div class="pipeline reveal">
+          <article><span>01 / 感知</span><h3>YOLO26n-Pose</h3><p>专项运动数据微调，解决近景、俯视角与复杂姿态下的关键点识别。</p><b>6 MB · MNN</b></article>
+          <article><span>02 / 时序</span><h3>Tiny Transformer</h3><p>Conv1D 与 Transformer 理解动作阶段，通过完整周期而非单帧角度完成计数。</p><b>32 FRAME WINDOW</b></article>
+          <article><span>03 / 认知</span><h3>Qwen3-VL</h3><p>多关键帧复盘与自然语言指导，把姿态数据变成用户真正听得懂的建议。</p><b>2B · 4-BIT</b></article>
+          <article><span>04 / 交互</span><h3>ASR + TTS</h3><p>离线中文语音识别与语音播报，让远距离训练也能自然控制和主动问答。</p><b>HANDS-FREE</b></article>
+        </div>
+
+        <div class="data-loop reveal">
+          <div>
+            <p class="eyebrow">SELF-EVOLVING DATA LOOP</p>
+            <h3>模型会随着真实使用持续成长</h3>
+            <p>采集困难场景、导出关键帧和姿态特征、人工复核、重新训练、转换 MNN、端侧升级。完整数据闭环让算法优化不再停留在实验室。</p>
+          </div>
+          <div class="loop-steps" aria-label="数据闭环">
+            <span>真实训练</span><i>→</i><span>困难样本</span><i>→</i><span>人工标注</span><i>→</i><span>模型微调</span><i>→</i><span>端侧升级</span>
+          </div>
+          <img src="assets/annotation.jpg" alt="AI Sport 数据标注平台">
+        </div>
+      </div>
+    </section>
+
+    <section id="results" class="section-shell results">
+      <div class="section-heading reveal">
+        <p class="eyebrow">03 · VERIFIED ON DEVICE</p>
+        <h2>性能不是口号，<br>每一项都经过真机验证。</h2>
+      </div>
+      <div class="metrics reveal">
+        <article><span>Qwen3-VL Prefill</span><strong>+49.9<small>%</small></strong><p>SME2 ON · 天玑 9500</p></article>
+        <article><span>另一台 ARMv9 设备</span><strong>+25.0<small>%</small></strong><p>跨设备加速可复现</p></article>
+        <article><span>隐私保护</span><strong>0<small> upload</small></strong><p>原始训练视频无需上云</p></article>
+      </div>
+      <p class="metric-note">性能来源于仓库内公开的真机 A/B 测试记录，可通过 logcat 性能埋点现场复验。</p>
+    </section>
+
+    <section class="vision">
+      <div class="section-shell vision-inner reveal">
+        <p class="eyebrow">THE VISION</p>
+        <h2>让每个人，只用一部手机，<br>就能拥有一位懂动作、会表达、<br><em>并持续陪伴成长的 AI 教练。</em></h2>
+        <div class="vision-actions">
+          <a class="button primary" href="https://github.com/laoyin/ai_sport">在 GitHub 查看项目 ↗</a>
+          <a class="text-link" href="#top">回到顶部 ↑</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="section-shell footer-inner">
+      <a class="brand" href="#top"><span class="brand-mark">AI</span> SPORT</a>
+      <p>On-device intelligence for every movement.</p>
+      <p>© 2026 AI Sport · Apache-2.0</p>
+    </div>
+  </footer>
+  <script src="script.js"></script>
+</body>
+</html>
