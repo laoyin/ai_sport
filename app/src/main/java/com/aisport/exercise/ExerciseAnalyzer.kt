@@ -23,6 +23,7 @@ data class ExerciseFrameSample(
     val rightElbowAngle: Float,
     val leftKneeAngle: Float,
     val rightKneeAngle: Float,
+    val hipFlexAngle: Float = 180f,
     val hipToShoulderYDiff: Float,
     val hipToWristYDiff: Float
 )
@@ -59,6 +60,7 @@ object ExerciseAnalyzer {
             rightElbowAngle = computeAngleAt(estimate, 6, 8, 10).safeAngle(),
             leftKneeAngle = computeAngleAt(estimate, 11, 13, 15).safeAngle(),
             rightKneeAngle = computeAngleAt(estimate, 12, 14, 16).safeAngle(),
+            hipFlexAngle = computeHipFlexAngle(estimate),
             hipToShoulderYDiff = computeHipToShoulderYDiff(estimate),
             hipToWristYDiff = computeHipToWristYDiff(estimate)
         )
@@ -387,6 +389,14 @@ object ExerciseAnalyzer {
         val left = computeAngleAt(estimate, 5, 7, 9)
         val right = computeAngleAt(estimate, 6, 8, 10)
         return averageFinite(left, right)
+    }
+
+    // 髋屈角：肩-髋-膝夹角，反映躯干向大腿折叠程度；
+    // 深蹲底部过小即弯腰弓背（腰椎受伤风险）。
+    private fun computeHipFlexAngle(estimate: PoseEstimate): Float {
+        val left = computeAngleAt(estimate, 5, 11, 13)
+        val right = computeAngleAt(estimate, 6, 12, 14)
+        return averageFinite(left, right).safeAngle()
     }
 
     private fun computePushupDepthScore(estimate: PoseEstimate): Float {

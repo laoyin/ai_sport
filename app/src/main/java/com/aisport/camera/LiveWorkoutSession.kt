@@ -90,6 +90,7 @@ class LiveWorkoutSession(
     private var bestQuality = CandidateFrame()
     private var bestPushup = CandidateFrame()
     private var bestSquat = CandidateFrame()
+    private var bestBoxing = CandidateFrame()
     private var latestSummary = VideoMotionSummary()
     private var pushUpGateState = PushUpGateState.INVALID
     private var pushUpReadyStreak = 0
@@ -122,10 +123,17 @@ class LiveWorkoutSession(
     private var liveSquatIsDown = false
     private val squatSignals = mutableListOf<Float>()
 
+    // finish() 在主线程执行聚合时，CameraX 分析回调是异步 unbind 的，
+    // 迟到帧仍会往 samples 列表写入，与主线程遍历互撞（CME 崩溃）。
+    // 置位后 processFrame 直接丢帧，finish() 内一律使用冻结快照。
+    @Volatile
+    private var finished = false
+
     @Synchronized
     fun recentFrames(maxCount: Int = 6): List<SampledPoseFrame> = sampledPoseFrames.takeLast(maxCount)
 
     fun processFrame(frame: Bitmap, timestampMs: Long): LiveWorkoutMetrics? {
+        if (finished) return null
         if (startTimestampMs == 0L) {
             startTimestampMs = timestampMs
             recordLog("session_start timestamp_ms=$timestampMs forced_sport=$forcedSportType")
@@ -158,14 +166,16 @@ class LiveWorkoutSession(
         val qualityPriority = estimate.score * 1000f - elapsedMs / 1000f
         bestQuality = bestQuality.promoteIfBetter(qualityPriority, frame, estimate, elapsedMs)
 
-        val squatPriority = estimate.score * 100f + (180f - sample.squatAngle.safeAngle())
+        // Hero images should capture the deepest stable action, not simply the
+        // frame with the largest detector score. Detector quality breaks ties.
+        val squatPriority = squatHeroPriority(sample)
         bestSquat = bestSquat.promoteIfBetter(squatPriority, frame, estimate, elapsedMs)
 
-        val pushupPriority = estimate.score * 100f +
-            sample.torsoLinearity * 30f +
-            sample.torsoHorizontal * 40f +
-            (180f - sample.pushupAngle.safeAngle())
+        val pushupPriority = pushUpHeroPriority(sample)
         bestPushup = bestPushup.promoteIfBetter(pushupPriority, frame, estimate, elapsedMs)
+
+        val boxingPriority = BoxingCounter.bestShotPriority(estimate)
+        bestBoxing = bestBoxing.promoteIfBetter(boxingPriority, frame, estimate, elapsedMs)
 
         if (forcedSportType == "boxing") {
             val boxing = boxingCounter.update(estimate)
@@ -396,6 +406,12 @@ class LiveWorkoutSession(
     }
 
     fun finish(): LiveWorkoutSnapshot? {
+        finished = true
+        // 冻结快照：方法体内以下名字全部指向不可变副本，
+        // 与相机线程的迟到写入彻底隔离。
+        val samples = this.samples.toList()
+        val motionSamples = this.motionSamples.toList()
+        val sampledPoseFrames = this.sampledPoseFrames.toList()
         if (samples.isEmpty()) {
             recordLog("session_finish empty_samples=true")
             return null
@@ -464,7 +480,7 @@ class LiveWorkoutSession(
         val representative = when (latestSummary.inferredSportType) {
             "squat" -> bestSquat.takeIf { it.bitmap != null } ?: bestQuality
             "push_up" -> bestPushup.takeIf { it.bitmap != null } ?: bestQuality
-            "boxing" -> bestQuality
+            "boxing" -> bestBoxing.takeIf { it.bitmap != null } ?: bestQuality
             else -> bestQuality
         }
         val frame = representative.bitmap ?: return null
@@ -474,8 +490,8 @@ class LiveWorkoutSession(
             bestFrame = frame,
             bestPoseEstimate = estimate,
             motionSummary = latestSummary,
-            frameSamples = samples.toList(),
-            sampledPoseFrames = sampledPoseFrames.toList(),
+            frameSamples = samples,
+            sampledPoseFrames = sampledPoseFrames,
             candidateFrames = candidateFrames,
             sourceLabel = "Live workout ${latestSummary.inferredSportType} ${latestSummary.repetitionCount} reps",
             runtimeLog = runtimeLog.toString(),
@@ -837,6 +853,7 @@ class LiveWorkoutSession(
             add(bestQuality)
             add(bestPushup)
             add(bestSquat)
+            add(bestBoxing)
         }
         val seen = linkedSetOf<String>()
         return ordered.mapNotNull { candidate ->
@@ -875,4 +892,16 @@ class LiveWorkoutSession(
     }
 
     private fun Float.safeAngle(): Float = if (isFinite()) coerceIn(0f, 180f) else 180f
+
+    private fun pushUpHeroPriority(sample: ExerciseFrameSample): Float {
+        val depth = ((180f - sample.pushupAngle.safeAngle()) / 110f).coerceIn(0f, 1f)
+        val poseQuality = sample.score *
+            (0.55f + sample.torsoHorizontal * 0.25f + sample.torsoLinearity * 0.20f)
+        return depth * 1_000f + poseQuality * 250f
+    }
+
+    private fun squatHeroPriority(sample: ExerciseFrameSample): Float {
+        val depth = ((180f - sample.squatAngle.safeAngle()) / 100f).coerceIn(0f, 1f)
+        return depth * 1_000f + sample.score * 250f
+    }
 }

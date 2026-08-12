@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -43,6 +45,8 @@ import com.aisport.ui.CopyProvider
 import com.aisport.ui.components.EnterAnimation
 import com.aisport.ui.components.PrimaryActionButton
 import com.aisport.ui.components.ProductSectionHeading
+import com.aisport.ui.components.SecondaryActionButton
+import com.aisport.ui.components.SectionCard
 import com.aisport.ui.components.StatChip
 import com.aisport.ui.reportHeadline
 import com.aisport.ui.theme.SportColors
@@ -60,9 +64,14 @@ fun ReportScreen(
     poster: Bitmap?,
     bestFrame: Bitmap?,
     timeline: Bitmap?,
+    highlightReady: Boolean,
+    highlightCaption: String,
     text: CopyProvider,
     format: (String, Array<out Any>) -> String,
-    onShare: () -> Unit
+    onShare: () -> Unit,
+    onGenerateHighlight: () -> Unit,
+    onSaveHighlight: () -> Unit,
+    onShareHighlight: () -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         EnterAnimation {
@@ -112,6 +121,16 @@ fun ReportScreen(
                     timeline?.let { ReportPreview(text("report_card_timeline", "Motion timeline"), it) }
                 }
             }
+            EnterAnimation(delayMs = 220) {
+                MotionHighlightCard(
+                    ready = highlightReady,
+                    caption = highlightCaption,
+                    text = text,
+                    onGenerate = onGenerateHighlight,
+                    onSave = onSaveHighlight,
+                    onShare = onShareHighlight
+                )
+            }
             PrimaryActionButton(
                 label = text("report_share", "Share my achievement"),
                 enabled = poster != null,
@@ -119,6 +138,70 @@ fun ReportScreen(
                 leadingIcon = Icons.Rounded.Share,
                 onClick = onShare
             )
+        }
+    }
+}
+
+@Composable
+private fun MotionHighlightCard(
+    ready: Boolean,
+    caption: String,
+    text: CopyProvider,
+    onGenerate: () -> Unit,
+    onSave: () -> Unit,
+    onShare: () -> Unit
+) {
+    SectionCard(containerColor = SportColors.Navy) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(9.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Rounded.Movie, contentDescription = null, tint = SportColors.BrandGlow)
+                Column {
+                    Text(
+                        text("highlight_title", "AI motion highlight"),
+                        color = Color.White,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 17.sp
+                    )
+                    Text(
+                        text("highlight_body", "A short on-device skeleton video from your best action moment."),
+                        color = SportColors.NavySoft,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp
+                    )
+                }
+            }
+            if (ready && caption.isNotBlank()) {
+                Text(caption, color = SportColors.BrandGlow, fontSize = 13.sp, lineHeight = 18.sp)
+            }
+            if (!ready) {
+                PrimaryActionButton(
+                    label = text("highlight_generate", "Generate highlight video"),
+                    enabled = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    leadingIcon = Icons.Rounded.Movie,
+                    onClick = onGenerate
+                )
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    SecondaryActionButton(
+                        label = text("highlight_save", "Save video"),
+                        enabled = true,
+                        modifier = Modifier.weight(1f),
+                        leadingIcon = Icons.Rounded.Download,
+                        onClick = onSave
+                    )
+                    PrimaryActionButton(
+                        label = text("highlight_share", "Share highlight"),
+                        enabled = true,
+                        modifier = Modifier.weight(1f),
+                        leadingIcon = Icons.Rounded.Share,
+                        onClick = onShare
+                    )
+                }
+            }
         }
     }
 }

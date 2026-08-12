@@ -2,6 +2,7 @@ package com.aisport.ui
 
 import android.Manifest
 import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -42,6 +43,7 @@ import com.aisport.engine.MnnEngine
 import com.aisport.exercise.ExerciseFrameSample
 import com.aisport.poster.PoseDebugRenderer
 import com.aisport.poster.PosterComposer
+import com.aisport.poster.MotionHighlightComposer
 import com.aisport.poster.WorkoutTimelineRenderer
 import com.aisport.pose.NativePoseEstimator
 import com.aisport.pose.PoseEstimate
@@ -73,7 +75,7 @@ data class SportUiState(
     val modelReady: Boolean = false,
     val loading: Boolean = false,
     val status: String = "Waiting for model and input",
-    val analysisMode: String = "auto",
+    val analysisMode: String = "squat",
     val analysis: SportAnalysis? = null,
     val selectedBitmap: Bitmap? = null,
     val diagnosticBitmap: Bitmap? = null,
@@ -86,6 +88,8 @@ data class SportUiState(
     val poseEstimate: PoseEstimate? = null,
     val motionSummary: VideoMotionSummary? = null,
     val posterBitmap: Bitmap? = null,
+    val highlightVideoPath: String? = null,
+    val highlightCaption: String = "",
     val lastSavedUri: String? = null,
     val lastExportDir: String? = null,
     val sourceLabel: String = "Waiting for source",
@@ -153,6 +157,11 @@ class MainActivity : ComponentActivity() {
     private var pendingLiveExport: Pair<LiveWorkoutSnapshot, String>? = null
     private var pendingVideoUri: Uri? = null
 
+    // 记住上次选择的运动模式与目标次数，下次启动自动恢复（白名单校验防脏值）。
+    private val uiPrefs by lazy { getSharedPreferences("ai_sport_ui_prefs", MODE_PRIVATE) }
+    private val allowedModes = setOf("squat", "push_up", "boxing")
+    private val allowedTargets = setOf(5, 10, 20)
+
     private var uiState by mutableStateOf(SportUiState())
 
     private val requestCameraPermissionLauncher = registerForActivityResult(
@@ -216,6 +225,8 @@ class MainActivity : ComponentActivity() {
             onResult = ::handleHandsFreeQuestion
         )
         uiState = uiState.copy(
+            analysisMode = uiPrefs.getString("last_analysis_mode", "squat")?.takeIf { it in allowedModes } ?: "squat",
+            targetReps = uiPrefs.getInt("last_target_reps", 10).takeIf { it in allowedTargets } ?: 10,
             workoutHistory = workoutHistoryStore.load(),
             languageCode = localizer.languageCode
         )
@@ -240,15 +251,16 @@ class MainActivity : ComponentActivity() {
                         status = "Monthly goal set to $goal sessions"
                     )
                 },
-                onTargetChanged = { target ->
-                    uiState = uiState.copy(targetReps = target, status = tf("workout_goal_set", target))
-                },
-                onModeChanged = { mode -> uiState = uiState.copy(analysisMode = mode) },
+                onTargetChanged = { target -> applyTargetReps(target, tf("workout_goal_set", target)) },
+                onModeChanged = { mode -> applyAnalysisMode(mode) },
                 onStartWorkout = { ensureCameraPermissionAndStart() },
                 onFinishWorkout = { stopLiveWorkoutMode() },
                 onVoiceToggle = { toggleCoachListening() },
                 bindCamera = { previewView -> bindLiveCamera(previewView) },
                 onSharePoster = { sharePosterImage() },
+                onGenerateHighlight = { generateMotionHighlight() },
+                onSaveHighlight = { saveMotionHighlight() },
+                onShareHighlight = { shareMotionHighlight() },
                 onLanguageChanged = { code -> changeLanguage(code) },
                 onDeveloperChanged = { enabled -> uiState = uiState.copy(developerMode = enabled) },
                 developerActions = DeveloperActions(
@@ -262,8 +274,8 @@ class MainActivity : ComponentActivity() {
                     onSavePoster = { savePoster() },
                     onExportLabels = { exportAnnotationPackage() },
                     onSharePoster = { sharePosterImage() },
-                    onModeChanged = { mode -> uiState = uiState.copy(analysisMode = mode, status = "Switched to $mode mode") },
-                    onTargetChanged = { target -> uiState = uiState.copy(targetReps = target, status = "Target set to $target reps") },
+                    onModeChanged = { mode -> applyAnalysisMode(mode, "Switched to $mode mode") },
+                    onTargetChanged = { target -> applyTargetReps(target, "Target set to $target reps") },
                     onSelectFrame = { frame -> selectCandidateFrame(frame) }
                 )
             )
@@ -277,6 +289,16 @@ class MainActivity : ComponentActivity() {
     private fun changeLanguage(code: String) {
         localizer.setLanguage(code)
         uiState = uiState.copy(languageCode = localizer.languageCode)
+    }
+
+    private fun applyAnalysisMode(mode: String, status: String? = null) {
+        uiPrefs.edit().putString("last_analysis_mode", mode).apply()
+        uiState = uiState.copy(analysisMode = mode, status = status ?: uiState.status)
+    }
+
+    private fun applyTargetReps(target: Int, status: String) {
+        uiPrefs.edit().putInt("last_target_reps", target).apply()
+        uiState = uiState.copy(targetReps = target, status = status)
     }
 
     override fun onDestroy() {
@@ -355,6 +377,8 @@ class MainActivity : ComponentActivity() {
             poseEstimate = null,
             motionSummary = null,
             posterBitmap = null,
+            highlightVideoPath = null,
+            highlightCaption = "",
             analysis = null,
             lastSavedUri = null,
             lastExportDir = null,
@@ -581,7 +605,7 @@ class MainActivity : ComponentActivity() {
                 coachSpeaker.speak(answer)
                 stopLiveWorkoutMode()
             }
-            command.contains("多少个") || command.contains("多少次") || command.contains("当前次数") -> {
+            command.contains("多少个") || command.contains("几个") || command.contains("多少次") || command.contains("几次") || command.contains("当前次数") -> {
                 VoiceRuntimeLog.log("command_matched action=query_reps reps=${uiState.liveRepCount}")
                 speakLocalCoachAnswer(question, "你现在已经完成 ${uiState.liveRepCount} 次，继续保持。")
             }
@@ -703,6 +727,8 @@ class MainActivity : ComponentActivity() {
             poseEstimate = selectedPoseEstimate,
             motionSummary = snapshot.motionSummary,
             posterBitmap = null,
+            highlightVideoPath = null,
+            highlightCaption = "",
             analysis = null,
             lastSavedUri = null,
             sourceLabel = selectedLabel,
@@ -827,6 +853,8 @@ class MainActivity : ComponentActivity() {
             poseEstimate = poseEstimate,
             motionSummary = null,
             posterBitmap = null,
+            highlightVideoPath = null,
+            highlightCaption = "",
             analysis = null,
             lastSavedUri = null,
             lastExportDir = null,
@@ -848,6 +876,8 @@ class MainActivity : ComponentActivity() {
             poseEstimate = null,
             motionSummary = null,
             posterBitmap = null,
+            highlightVideoPath = null,
+            highlightCaption = "",
             analysis = null,
             lastSavedUri = null,
             lastExportDir = null,
@@ -978,6 +1008,8 @@ class MainActivity : ComponentActivity() {
             diagnosticBitmap = diagnosticBitmap,
             poseEstimate = frame.poseEstimate,
             posterBitmap = null,
+            highlightVideoPath = null,
+            highlightCaption = "",
             analysis = null,
             lastSavedUri = null,
             sourceLabel = frame.sourceLabel,
@@ -1064,6 +1096,94 @@ class MainActivity : ComponentActivity() {
             uiState = uiState.copy(status = "Poster share failed")
             Toast.makeText(this, "Poster share failed", Toast.LENGTH_SHORT).show()
         }
+    }
+
+    private fun generateMotionHighlight() {
+        val summary = uiState.motionSummary
+        val frames = uiState.sampledPoseFrames
+        val bestFrame = uiState.selectedBitmap
+        if (summary == null || frames.size < 3 || bestFrame == null) {
+            uiState = uiState.copy(status = "Complete a video or live workout before generating a motion highlight")
+            return
+        }
+        uiState = uiState.copy(loading = true, status = "Creating on-device AI motion highlight")
+        thread {
+            val video = MotionHighlightComposer.create(this, frames, summary)
+            val caption = video?.let {
+                sportAnalyzer.generateHighlightCaption(bestFrame, summary)
+                    ?: defaultHighlightCaption(summary)
+            }.orEmpty()
+            runOnUiThread {
+                uiState = uiState.copy(
+                    loading = false,
+                    highlightVideoPath = video?.absolutePath,
+                    highlightCaption = caption,
+                    status = if (video != null) "AI motion highlight ready" else "Failed to create motion highlight"
+                )
+                if (video == null) Toast.makeText(this, "Motion highlight generation failed", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun saveMotionHighlight() {
+        val file = uiState.highlightVideoPath?.let(::File) ?: return
+        val uri = MotionHighlightComposer.saveToGallery(this, file)
+        uiState = uiState.copy(
+            status = if (uri != null) "Motion highlight saved to Movies/AiSport" else "Failed to save motion highlight"
+        )
+        if (uri == null) Toast.makeText(this, "Failed to save motion highlight", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun shareMotionHighlight() {
+        val file = uiState.highlightVideoPath?.let(::File) ?: return
+        try {
+            val uri = MotionHighlightComposer.createShareUri(this, file)
+                ?: error("Highlight video URI is unavailable")
+            val caption = uiState.highlightCaption.ifBlank { defaultHighlightCaption(uiState.motionSummary) }
+            getSystemService(ClipboardManager::class.java)?.setPrimaryClip(
+                ClipData.newPlainText("ai_sport_highlight_caption", caption)
+            )
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "video/mp4"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_TEXT, caption)
+                clipData = ClipData.newUri(contentResolver, "ai_sport_motion_highlight", uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            if (uri.authority == "${packageName}.fileprovider") {
+                grantShareUriPermission(uri, shareIntent)
+            }
+            // Keep the direct-WeChat request structurally identical to the
+            // stable achievement-poster share. Extra text makes some WeChat
+            // builds classify a video as a chat message instead of media.
+            val weChatIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "video/*"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                clipData = ClipData.newUri(contentResolver, "ai_sport_motion_highlight", uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                setPackage("com.tencent.mm")
+            }
+            if (uri.authority == "${packageName}.fileprovider") {
+                grantShareUriPermission(uri, weChatIntent)
+            }
+            try {
+                startActivity(weChatIntent)
+                uiState = uiState.copy(status = "WeChat share opened. Caption copied for Moments.")
+            } catch (_: Throwable) {
+                startActivity(Intent.createChooser(shareIntent, "Share AI motion highlight"))
+                uiState = uiState.copy(status = "System share opened. Caption copied for Moments.")
+            }
+        } catch (t: Throwable) {
+            Log.e("MotionHighlight", "share failed path=${file.absolutePath} bytes=${file.length()}", t)
+            uiState = uiState.copy(status = "Motion highlight share failed: ${t.message ?: "unknown error"}")
+            Toast.makeText(this, "Motion highlight share failed", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun defaultHighlightCaption(summary: VideoMotionSummary?): String {
+        val sport = summary?.inferredSportType?.replace('_', ' ')?.replaceFirstChar { it.uppercase() } ?: "Workout"
+        val reps = summary?.repetitionCount ?: 0
+        return "$sport $reps reps completed with on-device AI. #AIDongLian #AIMotion"
     }
 
     private fun grantShareUriPermission(uri: Uri, intent: Intent) {

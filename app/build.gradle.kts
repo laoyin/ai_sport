@@ -3,7 +3,8 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-import java.io.File
+import java.io
+    .File
 
 val workspaceRoot = rootDir.parentFile
 val qwenVlBundleDir = File(workspaceRoot, "qwen3-vl-mnn")

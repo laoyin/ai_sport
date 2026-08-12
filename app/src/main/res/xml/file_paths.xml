@@ -6,6 +6,9 @@
     <cache-path
         android:name="shared_posters_cache"
         android:path="shared_posters/" />
+    <cache-path
+        android:name="shared_highlights_cache"
+        android:path="shared_highlights/" />
     <external-files-path
         android:name="capture_external_files"
         android:path="captures/" />

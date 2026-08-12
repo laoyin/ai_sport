@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccessibilityNew
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.FitnessCenter
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -95,23 +94,7 @@ private fun SetupCard(
                 }
             }
             Text(text("workout_action", "Workout type"), color = SportColors.Ink, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-            // 多运动矩阵入口：规则检测的运动可持续低成本扩展（2×2 网格）
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                WorkoutModeChip(
-                    label = text("workout_auto", "Auto"),
-                    icon = Icons.Rounded.AutoAwesome,
-                    selected = state.analysisMode == "auto",
-                    modifier = Modifier.weight(1f),
-                    onClick = { onModeChanged("auto") }
-                )
-                WorkoutModeChip(
-                    label = text("workout_pushup", "Push-up"),
-                    icon = Icons.Rounded.FitnessCenter,
-                    selected = state.analysisMode == "push_up",
-                    modifier = Modifier.weight(1f),
-                    onClick = { onModeChanged("push_up") }
-                )
-            }
+            // 多运动矩阵入口：规则检测的运动可持续低成本扩展（单行三列）
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                 WorkoutModeChip(
                     label = text("workout_squat", "Squat"),
@@ -119,6 +102,13 @@ private fun SetupCard(
                     selected = state.analysisMode == "squat",
                     modifier = Modifier.weight(1f),
                     onClick = { onModeChanged("squat") }
+                )
+                WorkoutModeChip(
+                    label = text("workout_pushup", "Push-up"),
+                    icon = Icons.Rounded.FitnessCenter,
+                    selected = state.analysisMode == "push_up",
+                    modifier = Modifier.weight(1f),
+                    onClick = { onModeChanged("push_up") }
                 )
                 WorkoutModeChip(
                     label = text("workout_boxing", "Boxing"),

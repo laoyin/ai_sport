@@ -1,0 +1,29 @@
+########## SME2-on PREFILL p=1024 n=32 ##########
+| model                          |  modelSize | backend    | threads | precision  | llm_demo   | speed(tok/s) |
+| ------------------------------ | ---------: | ---------- | ----: | ---------- | ---------- | ------------ |
+| model                          |   1.15 GiB | CPU        |     4 | Low        | prompt=1024<br>decode=32 | 83.79 ± 0.00<br>18.94 ± 0.00 |
+
+========== Operator Profile Results ==========
+
+########## SME2-on DECODE p=128 n=256 ##########
+| model                          |  modelSize | backend    | threads | precision  | llm_demo   | speed(tok/s) |
+| ------------------------------ | ---------: | ---------- | ----: | ---------- | ---------- | ------------ |
+| model                          |   1.15 GiB | CPU        |     4 | Low        | prompt=128<br>decode=256 | 142.52 ± 0.00<br>20.11 ± 0.00 |
+
+========== Operator Profile Results ==========
+
+########## SME2-off PREFILL p=1024 n=32 ##########
+| model                          |  modelSize | backend    | threads | precision  | llm_demo   | speed(tok/s) |
+| ------------------------------ | ---------: | ---------- | ----: | ---------- | ---------- | ------------ |
+| model                          |   1.15 GiB | CPU        |     4 | Low        | prompt=1024<br>decode=32 | 88.36 ± 0.00<br>22.39 ± 0.00 |
+
+========== Operator Profile Results ==========
+
+########## SME2-off DECODE p=128 n=256 ##########
+| model                          |  modelSize | backend    | threads | precision  | llm_demo   | speed(tok/s) |
+| ------------------------------ | ---------: | ---------- | ----: | ---------- | ---------- | ------------ |
+| model                          |   1.15 GiB | CPU        |     4 | Low        | prompt=128<br>decode=256 | 114.43 ± 0.00<br>22.54 ± 0.00 |
+
+========== Operator Profile Results ==========
+
+ALL_DONE

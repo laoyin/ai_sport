@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.util.Log
+import com.aisport.exercise.BoxingCounter
 import com.aisport.exercise.ExerciseAnalyzer
 import com.aisport.exercise.ExerciseFrameSample
 import com.aisport.pose.PoseEstimate
@@ -74,6 +75,7 @@ object VideoFrameSampler {
             var bestQuality = CandidateFrame()
             var bestSquat = CandidateFrame()
             var bestPushup = CandidateFrame()
+            var bestBoxing = CandidateFrame()
 
             for (index in 0 until sampleCount) {
                 val timeMs = if (durationMs <= 0L) {
@@ -96,16 +98,23 @@ object VideoFrameSampler {
                 val qualityPriority = estimate.score * 1000f - timeMs / 1000f
                 bestQuality = bestQuality.promoteIfBetter(qualityPriority, normalized, estimate, timeMs)
 
-                val squatPriority = estimate.score * 100f + (180f - sample.squatAngle.safeAngle())
+                // Select the report image at the movement peak, with pose
+                // confidence used only to choose the clearest peak frame.
+                val squatPriority = squatHeroPriority(sample)
                 bestSquat = bestSquat.promoteIfBetter(squatPriority, normalized, estimate, timeMs)
 
-                val pushupPriority = estimate.score * 100f +
-                    sample.torsoLinearity * 30f +
-                    sample.torsoHorizontal * 40f +
-                    (180f - sample.pushupAngle.safeAngle())
+                val pushupPriority = pushUpHeroPriority(sample)
                 bestPushup = bestPushup.promoteIfBetter(pushupPriority, normalized, estimate, timeMs)
 
-                if (bestQuality.bitmap !== normalized && bestSquat.bitmap !== normalized && bestPushup.bitmap !== normalized) {
+                val boxingPriority = BoxingCounter.bestShotPriority(estimate)
+                bestBoxing = bestBoxing.promoteIfBetter(boxingPriority, normalized, estimate, timeMs)
+
+                if (
+                    bestQuality.bitmap !== normalized &&
+                    bestSquat.bitmap !== normalized &&
+                    bestPushup.bitmap !== normalized &&
+                    bestBoxing.bitmap !== normalized
+                ) {
                     normalized.recycle()
                 }
             }
@@ -115,9 +124,13 @@ object VideoFrameSampler {
             }
 
             val motionSummary = RepCounterInference.inferMotionSummary(samples, repCounter, forcedSportType)
-            val representative = when (motionSummary.inferredSportType) {
+            val selectedSport = motionSummary.inferredSportType
+                .takeUnless { it == "unknown" }
+                ?: forcedSportType
+            val representative = when (selectedSport) {
                 "squat" -> if (bestSquat.bitmap != null) bestSquat else bestQuality
                 "push_up" -> if (bestPushup.bitmap != null) bestPushup else bestQuality
+                "boxing" -> if (bestBoxing.bitmap != null) bestBoxing else bestQuality
                 else -> bestQuality
             }
 
@@ -166,6 +179,18 @@ object VideoFrameSampler {
             (frame.height * scale).toInt(),
             true
         )
+    }
+
+    private fun pushUpHeroPriority(sample: ExerciseFrameSample): Float {
+        val depth = ((180f - sample.pushupAngle.safeAngle()) / 110f).coerceIn(0f, 1f)
+        val poseQuality = sample.score *
+            (0.55f + sample.torsoHorizontal * 0.25f + sample.torsoLinearity * 0.20f)
+        return depth * 1_000f + poseQuality * 250f
+    }
+
+    private fun squatHeroPriority(sample: ExerciseFrameSample): Float {
+        val depth = ((180f - sample.squatAngle.safeAngle()) / 100f).coerceIn(0f, 1f)
+        return depth * 1_000f + sample.score * 250f
     }
 
     private fun createPreviewBitmap(frame: Bitmap): Bitmap {

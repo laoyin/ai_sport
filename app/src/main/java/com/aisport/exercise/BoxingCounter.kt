@@ -42,6 +42,64 @@ class BoxingCounter {
         )
     }
 
+    companion object {
+        private const val MIN_CONFIDENCE = 0.35f
+        private const val RETRACT_ANGLE = 130f
+        private const val EXTEND_ANGLE = 155f
+        private const val RETRACT_REACH = 1.25f
+        private const val EXTEND_REACH = 1.55f
+        private const val EXTEND_STREAK = 2
+
+        /**
+         * Scores a frame for the workout report hero image. Extension is the
+         * primary signal, while pose confidence only breaks ties between two
+         * similarly extended punches.
+         */
+        fun bestShotPriority(estimate: PoseEstimate): Float {
+            val left = armExtension(estimate, 5, 7, 9)
+            val right = armExtension(estimate, 6, 8, 10)
+            val strongest = maxOf(left.extension, right.extension)
+            val confidence = maxOf(left.confidence, right.confidence)
+            if (confidence <= 0f) return Float.NEGATIVE_INFINITY
+            return strongest * 1_000f + confidence * 250f
+        }
+
+        private fun armExtension(
+            estimate: PoseEstimate,
+            shoulderIndex: Int,
+            elbowIndex: Int,
+            wristIndex: Int
+        ): ArmShot {
+            val shoulder = estimate.keypoints.getOrNull(shoulderIndex)
+            val elbow = estimate.keypoints.getOrNull(elbowIndex)
+            val wrist = estimate.keypoints.getOrNull(wristIndex)
+            if (
+                shoulder == null || elbow == null || wrist == null ||
+                shoulder.confidence < MIN_CONFIDENCE ||
+                elbow.confidence < MIN_CONFIDENCE ||
+                wrist.confidence < MIN_CONFIDENCE
+            ) {
+                return ArmShot()
+            }
+            val upperArm = distance(shoulder, elbow).coerceAtLeast(1f)
+            val reach = distance(shoulder, wrist) / upperArm
+            val extension = ((reach - RETRACT_REACH) / (EXTEND_REACH - RETRACT_REACH))
+                .coerceIn(0f, 1f)
+            return ArmShot(
+                extension = extension,
+                confidence = (shoulder.confidence + elbow.confidence + wrist.confidence) / 3f
+            )
+        }
+
+        private fun distance(a: PosePoint, b: PosePoint): Float =
+            sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y))
+
+        private data class ArmShot(
+            val extension: Float = 0f,
+            val confidence: Float = 0f
+        )
+    }
+
     private class ArmState {
         var count = 0
         var isArmed = false
@@ -105,12 +163,4 @@ class BoxingCounter {
         val extended: Boolean = false
     )
 
-    private companion object {
-        const val MIN_CONFIDENCE = 0.35f
-        const val RETRACT_ANGLE = 130f
-        const val EXTEND_ANGLE = 155f
-        const val RETRACT_REACH = 1.25f
-        const val EXTEND_REACH = 1.55f
-        const val EXTEND_STREAK = 2
-    }
 }

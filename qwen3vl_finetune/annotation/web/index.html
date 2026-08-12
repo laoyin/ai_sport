@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>Qwen3-VL 多图标注系统</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: "Segoe UI", "Microsoft YaHei", sans-serif; background: #f4f5f7; color: #222; height: 100vh; display: flex; flex-direction: column; }
+  header { background: #1e293b; color: #fff; padding: 10px 16px; display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+  header h1 { font-size: 16px; font-weight: 600; }
+  header .stats { font-size: 13px; color: #94a3b8; }
+  header .spacer { flex: 1; }
+  button { border: none; border-radius: 6px; padding: 7px 14px; font-size: 13px; cursor: pointer; background: #334155; color: #fff; }
+  button:hover { filter: brightness(1.2); }
+  button.primary { background: #2563eb; }
+  button.green { background: #16a34a; }
+  button.danger { background: #dc2626; }
+  button.mini { padding: 3px 8px; font-size: 12px; background: #64748b; }
+  main { flex: 1; display: grid; grid-template-columns: 300px 1fr 340px; gap: 10px; padding: 10px; overflow: hidden; }
+  .panel { background: #fff; border-radius: 8px; display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+  .panel h2 { font-size: 13px; padding: 10px 12px; border-bottom: 1px solid #e2e8f0; color: #475569; display: flex; align-items: center; gap: 8px; }
+  .panel .body { flex: 1; overflow-y: auto; padding: 10px; }
+  input[type=text], textarea, select { width: 100%; border: 1px solid #cbd5e1; border-radius: 6px; padding: 7px 9px; font-size: 13px; font-family: inherit; }
+  textarea { resize: vertical; font-family: Consolas, "Microsoft YaHei", monospace; line-height: 1.5; }
+  label.f { display: block; font-size: 12px; color: #64748b; margin: 9px 0 3px; font-weight: 600; }
+  .grid-imgs { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
+  .grid-imgs .thumb { position: relative; aspect-ratio: 1; border-radius: 6px; overflow: hidden; cursor: pointer; border: 2px solid transparent; background: #e2e8f0; }
+  .grid-imgs .thumb img { width: 100%; height: 100%; object-fit: cover; }
+  .grid-imgs .thumb:hover { border-color: #2563eb; }
+  .grid-imgs .thumb .fn { position: absolute; bottom: 0; left: 0; right: 0; background: rgba(0,0,0,.55); color: #fff; font-size: 10px; padding: 1px 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #selStrip { display: flex; gap: 6px; flex-wrap: wrap; padding: 8px 12px; border-bottom: 1px solid #e2e8f0; background: #f8fafc; min-height: 74px; }
+  #selStrip .chip { position: relative; width: 62px; }
+  #selStrip .chip img { width: 62px; height: 62px; object-fit: cover; border-radius: 6px; border: 2px solid #2563eb; background:#e2e8f0; }
+  #selStrip .chip .ops { display: flex; gap: 2px; margin-top: 2px; justify-content: center; }
+  #selStrip .chip .ops button { padding: 0 4px; font-size: 11px; }
+  #selStrip .hint-empty { color: #94a3b8; font-size: 12px; align-self: center; }
+  .sample-item { border: 1px solid #e2e8f0; border-radius: 6px; padding: 8px; margin-bottom: 8px; cursor: pointer; display: flex; gap: 8px; }
+  .sample-item:hover { border-color: #2563eb; }
+  .sample-item.active { border-color: #2563eb; background: #eff6ff; }
+  .sample-item img { width: 52px; height: 52px; object-fit: cover; border-radius: 4px; flex-shrink: 0; background: #e2e8f0; }
+  .sample-item .meta { font-size: 12px; color: #334155; min-width: 0; }
+  .sample-item .meta .t { font-weight: 600; }
+  .sample-item .meta .a { color: #64748b; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 220px; }
+  .badge { display: inline-block; font-size: 11px; border-radius: 4px; padding: 1px 6px; margin-left: 6px; }
+  .badge.report { background: #dbeafe; color: #1d4ed8; }
+  .badge.coach_qa { background: #dcfce7; color: #15803d; }
+  .badge.general { background: #fef9c3; color: #a16207; }
+  .badge.ok { background: #16a34a; color: #fff; }
+  .badge.draft { background: #e2e8f0; color: #64748b; }
+  .hintbox { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 8px 10px; margin-top: 6px; }
+  .hintbox .row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  .toast { position: fixed; top: 60px; right: 20px; background: #1e293b; color: #fff; padding: 10px 16px; border-radius: 8px; font-size: 13px; opacity: 0; transition: opacity .3s; z-index: 99; }
+  .toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Qwen3-VL 多图标注系统</h1>
+  <span class="stats" id="stats"></span>
+  <span class="spacer"></span>
+  <button class="primary" onclick="newSample()">＋ 新建样本</button>
+  <button class="green" onclick="saveAll()">💾 保存全部 (Ctrl+S)</button>
+  <button onclick="doExport('train')">导出 train.jsonl</button>
+  <button onclick="doExport('val')">导出 val.jsonl</button>
+  <button onclick="doExport('eval')">导出 eval.jsonl</button>
+</header>
+<main>
+  <!-- 左：图片库 -->
+  <div class="panel">
+    <h2>图片库（raw/，点击加入选中）</h2>
+    <div style="padding:8px 10px 0"><input type="text" id="imgFilter" placeholder="过滤路径，如 squat" oninput="renderImgs()"></div>
+    <div class="body"><div class="grid-imgs" id="imgGrid"></div></div>
+  </div>
+  <!-- 中：标注表单 -->
+  <div class="panel">
+    <h2>标注表单 <span id="curId" style="color:#94a3b8;font-weight:400"></span></h2>
+    <div id="selStrip"><span class="hint-empty">选中图片区：从左栏点击图片加入，多图按序对应 &lt;image&gt; 占位符</span></div>
+    <div class="body">
+      <label class="f">任务类型</label>
+      <select id="fTask" onchange="onTaskChange()">
+        <option value="report">report（运动检查战报 JSON）</option>
+        <option value="coach_qa">coach_qa（教练问答）</option>
+        <option value="general">general（通用保鲜）</option>
+      </select>
+
+      <div id="hintPanel"></div>
+
+      <label class="f">user 文本（模板生成后可自由编辑；&lt;image&gt; 占位符导出时自动补齐）</label>
+      <textarea id="fUser" rows="12"></textarea>
+
+      <label class="f">assistant 标准答案（人工审核后的最终文本）</label>
+      <textarea id="fAssistant" rows="7" placeholder="report 任务填严格 JSON；coach_qa 填中文 ≤2 句回答"></textarea>
+
+      <div style="margin-top:10px;display:flex;gap:8px;align-items:center">
+        <label style="font-size:13px"><input type="checkbox" id="fReviewed"> 已人工审核</label>
+        <span class="spacer" style="flex:1"></span>
+        <button class="danger" onclick="deleteCurrent()">删除当前样本</button>
+      </div>
+    </div>
+  </div>
+  <!-- 右：样本列表 -->
+  <div class="panel">
+    <h2>样本列表 <span id="listStats" style="color:#94a3b8;font-weight:400"></span></h2>
+    <div class="body" id="sampleList"></div>
+  </div>
+</main>
+<div class="toast" id="toast"></div>
+
+<script>
+let IMAGES = [], TPL = {system:"", sport_prompt:""}, drafts = [], cur = -1;
+
+async function api(path, opt) {
+  const r = await fetch(path, opt);
+  return r.json();
+}
+function toast(msg) {
+  const t = document.getElementById("toast");
+  t.textContent = msg; t.classList.add("show");
+  setTimeout(() => t.classList.remove("show"), 2200);
+}
+
+/* ---------- 初始化 ---------- */
+async function init() {
+  const [imgs, tpl, dr] = await Promise.all([
+    api("/api/images"), api("/api/templates"), api("/api/drafts")]);
+  IMAGES = imgs.images; TPL = tpl; drafts = dr.drafts;
+  renderImgs(); renderList();
+  if (drafts.length) loadSample(0); else newSample(false);
+  document.addEventListener("keydown", e => {
+    if ((e.ctrlKey || e.metaKey) && e.key === "s") { e.preventDefault(); saveAll(); }
+  });
+}
+
+/* ---------- 图片库 ---------- */
+function renderImgs() {
+  const f = document.getElementById("imgFilter").value.toLowerCase();
+  const grid = document.getElementById("imgGrid");
+  grid.innerHTML = "";
+  IMAGES.filter(p => p.toLowerCase().includes(f)).forEach(p => {
+    const d = document.createElement("div");
+    d.className = "thumb"; d.title = p;
+    d.innerHTML = `<img loading="lazy" src="/img/${p}"><div class="fn">${p.split("/").pop()}</div>`;
+    d.onclick = () => { drafts[cur].images.push(p); renderSel(); };
+    grid.appendChild(d);
+  });
+  if (!IMAGES.length) grid.innerHTML = '<div style="grid-column:1/-1;color:#94a3b8;font-size:12px">raw/ 下暂无图片，先采集抽帧</div>';
+}
+function renderSel() {
+  const strip = document.getElementById("selStrip");
+  const imgs = drafts[cur]?.images || [];
+  if (!imgs.length) { strip.innerHTML = '<span class="hint-empty">选中图片区：从左栏点击图片加入，多图按序对应 &lt;image&gt; 占位符</span>'; return; }
+  strip.innerHTML = imgs.map((p, i) => `
+    <div class="chip"><img src="/img/${p}" title="${p}">
+      <div class="ops">
+        ${i ? `<button class="mini" onclick="moveImg(${i},-1)">←</button>` : ""}
+        ${i < imgs.length-1 ? `<button class="mini" onclick="moveImg(${i},1)">→</button>` : ""}
+        <button class="mini" onclick="rmImg(${i})">✕</button>
+      </div>
+    </div>`).join("");
+}
+function moveImg(i, d) { const a = drafts[cur].images; [a[i], a[i+d]] = [a[i+d], a[i]]; renderSel(); }
+function rmImg(i) { drafts[cur].images.splice(i, 1); renderSel(); }
+
+/* ---------- hint 表单 → user 文本 ---------- */
+function onTaskChange() { renderHintPanel(); }
+function renderHintPanel() {
+  const task = document.getElementById("fTask").value, box = document.getElementById("hintPanel");
+  if (task === "report") box.innerHTML = `
+    <label class="f">本地流水线 hints（填写后一键拼装 user 文本，可留空）</label>
+    <div class="hintbox">
+      <div class="row">
+        <div><label class="f">sport_type</label><input type="text" id="hSport" value="squat"></div>
+        <div><label class="f">reps</label><input type="text" id="hReps" value="0"></div>
+        <div><label class="f">confidence</label><input type="text" id="hConf" value="0.85"></div>
+      </div>
+      <div class="row">
+        <div><label class="f">stage_hint</label><input type="text" id="hStage" value="bottom"></div>
+        <div><label class="f">pose_quality</label><input type="text" id="hQuality" value="good"></div>
+        <div><label class="f">debug</label><input type="text" id="hDebug" value=""></div>
+      </div>
+      <label class="f">coaching 事件（每行：秒, 事件id, severity, evidence；留空则不加）</label>
+      <textarea id="hEvents" rows="2" placeholder="5.2, squat_knee_valgus, 0.62, knee alignment inward at rep 3 bottom"></textarea>
+      <div style="margin-top:8px"><button class="primary" onclick="genReportUser()">⚡ 拼装 user 文本（与 App 逐字一致）</button></div>
+    </div>`;
+  else if (task === "coach_qa") box.innerHTML = `
+    <label class="f">coach_qa 参数（填写后一键拼装）</label>
+    <div class="hintbox">
+      <label class="f">用户问题</label><input type="text" id="hQuestion" value="我的深蹲哪里做得不好？">
+      <div class="row">
+        <div><label class="f">sport</label><input type="text" id="cSport" value="squat"></div>
+        <div><label class="f">reps</label><input type="text" id="cReps" value="12"></div>
+        <div><label class="f">confidence</label><input type="text" id="cConf" value="0.85"></div>
+      </div>
+      <label class="f">stage</label><input type="text" id="cStage" value="rhythm_steady">
+      <div style="margin-top:8px"><button class="primary" onclick="genQaUser()">⚡ 拼装 user 文本</button></div>
+    </div>`;
+  else box.innerHTML = "";
+}
+const v = id => document.getElementById(id).value.trim();
+function genReportUser() {
+  let parts = [TPL.sport_prompt];
+  parts.push(`Additional pose context from local pipeline:
+- pose_engine: yolo26n-pose-finetuned.mnn
+- keyframe_score: ${v("hConf")}
+- pose_quality_hint: ${v("hQuality")}
+- stage_hint: ${v("hStage")}
+- placeholder_pose: false`);
+  parts.push(`Additional video motion summary from local multi-frame pipeline:
+- inferred_sport_type: ${v("hSport")}
+- inferred_repetition_count: ${v("hReps")}
+- inferred_stage_hint: ${v("hStage")}
+- inferred_confidence: ${v("hConf")}
+- inferred_debug: ${v("hDebug")}
+
+Important rules for this request:
+- If local multi-frame pipeline says squat or push_up with confidence >= 0.50, do not output running.`);
+  const ev = v("hEvents");
+  if (ev) {
+    let lines = ["Realtime coaching events detected from pose measurements:"];
+    ev.split("\n").filter(x => x.trim()).forEach(l => {
+      const [t, id, sev, ...rest] = l.split(",").map(x => x.trim());
+      lines.push(`- ${t}s: ${id}, severity=${sev}, ${rest.join(", ")}`);
+    });
+    lines.push("Use these measured events as evidence. Mention the most important issue and when it happened.");
+    parts.push(lines.join("\n"));
+  }
+  document.getElementById("fUser").value = parts.join("\n\n");
+  toast("已按 App 模板拼装 user 文本");
+}
+function genQaUser() {
+  document.getElementById("fUser").value =
+`You are a concise professional AI sports coach. The image is a contact sheet of the user's most recent movement frames.
+User question: ${v("hQuestion")}
+Local measured context: sport=${v("cSport")}, reps=${v("cReps")}, stage=${v("cStage")}, confidence=${v("cConf")}
+Answer in Chinese using at most two short sentences. Base the answer only on visible frames and measured context.
+Give one concrete correction. If the body or a complete action is not visible, ask the user to complete one action in frame.
+Do not diagnose medical conditions and do not invent repetition counts.`;
+  toast("已拼装 coach_qa user 文本");
+}
+
+/* ---------- 表单 ↔ 数据 ---------- */
+function syncForm() {
+  if (cur < 0) return;
+  drafts[cur].task = document.getElementById("fTask").value;
+  drafts[cur].user = document.getElementById("fUser").value;
+  drafts[cur].assistant = document.getElementById("fAssistant").value;
+  drafts[cur].reviewed = document.getElementById("fReviewed").checked;
+}
+function loadSample(i) {
+  syncForm(); cur = i;
+  const s = drafts[i];
+  document.getElementById("fTask").value = s.task || "report";
+  document.getElementById("fUser").value = s.user || "";
+  document.getElementById("fAssistant").value = s.assistant || "";
+  document.getElementById("fReviewed").checked = !!s.reviewed;
+  document.getElementById("curId").textContent = "id: " + (s.id || "-");
+  renderHintPanel(); renderSel(); renderList();
+}
+function newSample(render = true) {
+  syncForm();
+  drafts.push({id: Math.random().toString(36).slice(2, 14), task: "report", images: [], user: "", assistant: "", reviewed: false});
+  cur = drafts.length - 1;
+  document.getElementById("fUser").value = ""; document.getElementById("fAssistant").value = "";
+  document.getElementById("fReviewed").checked = false;
+  document.getElementById("curId").textContent = "id: " + drafts[cur].id;
+  renderHintPanel(); renderSel(); renderList();
+  if (render) toast("已新建样本");
+}
+function deleteCurrent() {
+  if (!confirm("删除当前样本？")) return;
+  drafts.splice(cur, 1);
+  if (drafts.length) loadSample(Math.min(cur, drafts.length - 1)); else newSample(false);
+}
+
+/* ---------- 列表 ---------- */
+function renderList() {
+  const box = document.getElementById("sampleList");
+  const reviewed = drafts.filter(d => d.reviewed).length;
+  document.getElementById("stats").textContent = `共 ${drafts.length} 条 · 已审核 ${reviewed}`;
+  document.getElementById("listStats").textContent = `(${drafts.length})`;
+  box.innerHTML = drafts.map((s, i) => `
+    <div class="sample-item ${i === cur ? "active" : ""}" onclick="loadSample(${i})">
+      <img src="${s.images[0] ? "/img/" + s.images[0] : ""}">
+      <div class="meta">
+        <div class="t"><span class="badge ${s.task}">${s.task}</span><span class="badge ${s.reviewed ? "ok" : "draft"}">${s.reviewed ? "已审核" : "草稿"}</span>${s.images.length > 1 ? `<span class="badge general">${s.images.length}图</span>` : ""}</div>
+        <div class="a">${(s.assistant || "（待填写答案）").replace(/</g, "&lt;")}</div>
+      </div>
+    </div>`).join("");
+}
+
+/* ---------- 保存 / 导出 ---------- */
+async function saveAll() {
+  syncForm();
+  const r = await api("/api/drafts", {method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({drafts})});
+  toast(r.ok ? `已保存 ${r.count} 条` : "保存失败: " + r.error);
+  renderList();
+}
+async function doExport(target) {
+  await saveAll();
+  const r = await api("/api/export", {method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({target})});
+  if (r.ok) toast(`已导出 ${r.count} 条 → ${r.path}${r.missing_images ? `（${r.missing_images} 张图片缺失）` : ""}`);
+  else toast("导出失败: " + r.error);
+}
+init();
+</script>
+</body>
+</html>

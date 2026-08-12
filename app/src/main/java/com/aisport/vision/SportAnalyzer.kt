@@ -111,6 +111,26 @@ Rules: return JSON only; ground every claim in visible evidence or measured cont
         return mnnEngine.runInference(imageFile.absolutePath, prompt)?.trim()?.takeIf { it.isNotBlank() }
     }
 
+    /** Produces an optional social caption from a measured workout result. */
+    fun generateHighlightCaption(bitmap: Bitmap, motionSummary: VideoMotionSummary): String? {
+        if (!mnnEngine.isReady()) return null
+        val imageFile = File(cacheDir, "highlight_caption_${System.currentTimeMillis()}.jpg")
+        imageFile.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 88, it) }
+        val prompt = """
+            Write one energetic Chinese social-media caption for an AI fitness motion highlight.
+            Return plain text only, at most 55 Chinese characters, followed by at most 3 hashtags.
+            Measured workout facts: sport=${motionSummary.inferredSportType}, reps=${motionSummary.repetitionCount},
+            duration_ms=${motionSummary.sampleTimesMs.lastOrNull() ?: 0}, confidence=${"%.2f".format(motionSummary.confidence)}.
+            Use those measured facts exactly. Do not invent a score, calories, body condition, or extra repetitions.
+            Mention on-device AI once if natural.
+        """.trimIndent()
+        return mnnEngine.runInference(imageFile.absolutePath, prompt)
+            ?.trim()
+            ?.replace(Regex("[\\r\\n]+"), " ")
+            ?.take(120)
+            ?.takeIf { it.isNotBlank() }
+    }
+
     private fun parse(raw: String): SportAnalysis {
         val start = raw.indexOf('{')
         val end = raw.lastIndexOf('}')
