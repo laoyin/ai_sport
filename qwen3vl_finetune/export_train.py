@@ -23,10 +23,8 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 DATA_DIR = SCRIPT_DIR / "data"
 TO_LABEL_PATH = DATA_DIR / "to_label.jsonl"
 
-SYSTEM_TEXT = (
-    "You are a professional on-device AI sports coach for AI Sport. "
-    "Answer grounded only in the image and measured context."
-)
+# 与 App SportAnalyzer.kt / annotation/server.py 保持一致的 token 精简版
+SYSTEM_TEXT = "端侧AI运动教练：只依据图像与实测ctx回答，中文简短，不编造诊断与次数。"
 
 
 def load_labeled_entries() -> list:

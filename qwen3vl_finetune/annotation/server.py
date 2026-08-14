@@ -31,14 +31,12 @@ SEED_PATH = os.path.join(HERE, "seed_samples.json")
 DATA_DIR = os.path.join(ROOT, "data")
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
 
-# ============ 与 App SportAnalyzer.kt / build_samples.py 逐字一致的模板 ============
-SYSTEM_TEXT = ("You are a professional on-device AI sports coach for AI Sport. "
-               "Answer grounded only in the image and measured context.")
+# ============ 与 App SportAnalyzer.kt 逐字一致的模板（token 精简版） ============
+# 实时教练场景 prefill 预算有限：只保留人工标注 assistant 实际引用的实测信息
+# (sport/reps/stage/conf/quality/debug/events)，规则类说明收敛到 system。
+SYSTEM_TEXT = "端侧AI运动教练：只依据图像与实测ctx回答，中文简短，不编造诊断与次数。"
 
-SPORT_PROMPT = """You are an AI sports coach.
-Analyze the movement in the image together with the measured context below. Return JSON only:
-{"sport_type":"squat|jumping_jack|push_up|lunge|plank|running|yoga|unknown","pose_quality":"excellent|good|fair|needs_attention|unknown","highlight":"one short Chinese sentence","risk_tip":"one short Chinese sentence","confidence":0.0}
-Rules: return JSON only; ground every claim in visible evidence or measured context; never invent medical diagnosis; keep Chinese text short."""
+SPORT_PROMPT = """分析动作，只输出JSON:{"sport_type":"squat|jumping_jack|push_up|lunge|plank|running|yoga|unknown","pose_quality":"excellent|good|fair|needs_attention|unknown","highlight":"简短中文","risk_tip":"简短中文","confidence":0.0}"""
 
 
 def load_drafts():

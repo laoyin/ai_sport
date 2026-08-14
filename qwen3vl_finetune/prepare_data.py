@@ -75,18 +75,12 @@ SPORT_TYPE_MAP = {
     "auto": "auto",  # 需要从 manifest.json 推断
 }
 
-# ============ 与 SportAnalyzer.kt 一致的 Prompt 模板 ============
+# ============ 与 SportAnalyzer.kt 一致的 Prompt 模板（token 精简版） ============
 
-SYSTEM_TEXT = (
-    "You are a professional on-device AI sports coach for AI Sport. "
-    "Answer grounded only in the image and measured context."
-)
+SYSTEM_TEXT = "端侧AI运动教练：只依据图像与实测ctx回答，中文简短，不编造诊断与次数。"
 
-# Task1: 运动检查战报 — 完整输出格式（与现有 train.jsonl 一致）
-SPORT_PROMPT_TEMPLATE = """You are an AI sports poster assistant.
-Analyze the single-person sports image and return JSON only.
-
-Output format:
+# Task1: 运动检查战报 — 完整输出格式（poster 字段由本地拼装，此处仅保留实测 ctx 一行）
+SPORT_PROMPT_TEMPLATE = """分析图中单人运动画面，只输出JSON:
 {{
   "sport_type": "squat | jumping_jack | push_up | lunge | plank | running | yoga | unknown",
   "summary_title": "short Chinese title, under 12 chars",
@@ -98,39 +92,13 @@ Output format:
   "slogan": "one energetic Chinese slogan for a shareable poster",
   "confidence": 0.0
 }}
+只依据可见画面与ctx判断，中文简短，不编造医学诊断；次数优先用ctx实测值。
+ctx:sport={inferred_sport_type},reps={inferred_repetition_count},stage={inferred_stage_hint},conf={inferred_confidence:.2f},quality={pose_quality_hint},debug={inferred_debug}"""
 
-Rules:
-1. Return JSON only.
-2. Focus only on what is visible in the image.
-3. If repetition count cannot be inferred from a single image, return 1 when a clear action frame is visible, otherwise 0.
-4. Do not invent medical diagnosis.
-5. Prefer concise Chinese text.
-
-Additional pose context from local pipeline:
-- pose_engine: yolo26n-pose-finetuned.mnn
-- keyframe_score: {keyframe_score:.3f}
-- pose_quality_hint: {pose_quality_hint}
-- stage_hint: {stage_hint}
-- placeholder_pose: false
-
-Additional video motion summary from local multi-frame pipeline:
-- inferred_sport_type: {inferred_sport_type}
-- inferred_repetition_count: {inferred_repetition_count}
-- inferred_stage_hint: {inferred_stage_hint}
-- inferred_confidence: {inferred_confidence:.3f}
-- inferred_debug: {inferred_debug}
-
-Important rules for this request:
-- If local multi-frame pipeline says squat or push_up with confidence >= 0.50, do not output running.
-- Prefer local inferred repetition count over single-image guessing."""
-
-# Task2: 教练问答
-COACH_QA_TEMPLATE = """You are a concise professional AI sports coach. The image is a contact sheet of the user's most recent movement frames.
-User question: {question}
-Local measured context: sport={sport_type}, reps={reps}, stage={stage}, confidence={confidence:.2f}
-Answer in Chinese using at most two short sentences. Base the answer only on visible frames and measured context.
-Give one concrete correction. If the body or a complete action is not visible, ask the user to complete one action in frame.
-Do not diagnose medical conditions and do not invent repetition counts."""
+# Task2: 教练问答（与 App answerCoachQuestion 逐字一致）
+COACH_QA_TEMPLATE = """用户问:{question}
+ctx:sport={sport_type},reps={reps},stage={stage},conf={confidence:.2f}
+两句内中文回答，给一条具体纠正；身体不完整则提示全身入镜。"""
 
 # 教练问答候选问题模板
 COACH_QUESTIONS = {
@@ -377,9 +345,7 @@ def build_report_prompt(sport_type: str, sample_id: str, manifest: dict = None):
         confidence = manifest.get("confidence", 0.85)
 
     return SPORT_PROMPT_TEMPLATE.format(
-        keyframe_score=0.85,
         pose_quality_hint="good",
-        stage_hint="rhythm_steady",
         inferred_sport_type=sport_type,
         inferred_repetition_count=rep_count,
         inferred_stage_hint="rhythm_steady",

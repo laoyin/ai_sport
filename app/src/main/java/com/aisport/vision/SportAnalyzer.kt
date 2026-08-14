@@ -33,14 +33,13 @@ class SportAnalyzer(private val cacheDir: File, private val mnnEngine: MnnEngine
     companion object {
         private const val TAG = "SportAnalyzer"
 
-        // 端侧 token 精简版：模型只输出视觉判断类字段（~75 tokens），
-        // reps/stage/title/slogan 由本地流水线实测值拼装，避免无效 decode 等待。
-        private const val SPORT_PROMPT = """
-You are an AI sports coach.
-Analyze the movement in the image together with the measured context below. Return JSON only:
-{"sport_type":"squat|jumping_jack|push_up|lunge|plank|running|yoga|unknown","pose_quality":"excellent|good|fair|needs_attention|unknown","highlight":"one short Chinese sentence","risk_tip":"one short Chinese sentence","confidence":0.0}
-Rules: return JSON only; ground every claim in visible evidence or measured context; never invent medical diagnosis; keep Chinese text short.
-"""
+        // 端侧 token 精简版：prompt 只含输出 schema + 一行实测 ctx（+ events），
+        // prefill 约 100 tokens；与 qwen3vl_finetune 训练数据逐字一致。
+        // 模型只输出视觉判断类字段，reps/stage/title/slogan 由本地实测值拼装。
+        private const val SPORT_PROMPT =
+            "分析动作，只输出JSON:{\"sport_type\":\"squat|jumping_jack|push_up|lunge|plank|running|yoga|unknown\"," +
+                "\"pose_quality\":\"excellent|good|fair|needs_attention|unknown\"," +
+                "\"highlight\":\"简短中文\",\"risk_tip\":\"简短中文\",\"confidence\":0.0}"
     }
 
     fun analyze(
@@ -55,40 +54,27 @@ Rules: return JSON only; ground every claim in visible evidence or measured cont
         }
         val imageFile = File(cacheDir, "sport_input_${System.currentTimeMillis()}.png")
         bitmap.compress(Bitmap.CompressFormat.PNG, 100, imageFile.outputStream())
-        val poseHint = poseEstimate?.let {
-            """
-            Additional pose context from local pipeline:
-            - pose_engine: ${it.engineName}
-            - keyframe_score: ${"%.3f".format(it.score)}
-            - pose_quality_hint: ${it.qualityHint}
-            - stage_hint: ${it.stageHint}
-            - placeholder_pose: ${it.placeholder}
-            """.trimIndent()
-        }.orEmpty()
-        val motionHint = motionSummary?.let {
-            """
-            Additional video motion summary from local multi-frame pipeline:
-            - inferred_sport_type: ${it.inferredSportType}
-            - inferred_repetition_count: ${it.repetitionCount}
-            - inferred_stage_hint: ${it.stageHint}
-            - inferred_confidence: ${"%.3f".format(it.confidence)}
-            - inferred_debug: ${it.debug}
-
-            Important rules for this request:
-            - If local multi-frame pipeline says squat or push_up with confidence >= 0.50, do not output running.
-            """.trimIndent()
-        }.orEmpty()
-        val coachingHint = if (coachEvents.isEmpty()) "" else {
-            coachEvents.takeLast(12).joinToString(
-                prefix = "Realtime coaching events detected from pose measurements:\n",
-                separator = "\n"
-            ) { event ->
-                "- ${(event.timeMs / 1000f)}s: ${event.id}, severity=${"%.2f".format(event.severity)}, ${event.evidence}"
-            } + "\nUse these measured events as evidence. Mention the most important issue and when it happened."
+        // 只保留模型回答实际引用的实测字段：sport/reps/stage/conf/quality/debug。
+        val ctx = buildString {
+            motionSummary?.let {
+                append("sport=${it.inferredSportType},reps=${it.repetitionCount},")
+                append("stage=${it.stageHint},conf=${"%.2f".format(it.confidence)}")
+            }
+            poseEstimate?.let {
+                append(if (isEmpty()) "quality=${it.qualityHint}" else ",quality=${it.qualityHint}")
+            }
+            motionSummary?.let {
+                if (it.debug.isNotBlank()) append(",debug=${it.debug}")
+            }
         }
+        val ctxLine = if (ctx.isEmpty()) "" else "\nctx:$ctx"
+        val eventsLine = if (coachEvents.isEmpty()) "" else "\nevents:" +
+            coachEvents.takeLast(12).joinToString(";") { event ->
+                "${event.timeMs / 1000f}s ${event.id} sev=${"%.2f".format(event.severity)} ${event.evidence}"
+            }
         val raw = mnnEngine.runInference(
             imageFile.absolutePath,
-            (SPORT_PROMPT.trimIndent() + "\n\n" + poseHint + "\n\n" + motionHint + "\n\n" + coachingHint).trim()
+            (SPORT_PROMPT + ctxLine + eventsLine).trim()
         ) ?: return null
         return mergeWithHints(parse(raw), poseEstimate, motionSummary)
     }
@@ -98,23 +84,10 @@ Rules: return JSON only; ground every claim in visible evidence or measured cont
         val imageFile = File(cacheDir, "coach_question_${System.currentTimeMillis()}.jpg")
         imageFile.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 88, it) }
         val context = motionSummary?.let {
-            val sportLabel = when (it.inferredSportType) {
-                "push_up" -> "俯卧撑 (push_up)"
-                "squat" -> "深蹲 (squat)"
-                "boxing" -> "拳击 (boxing)"
-                else -> it.inferredSportType
-            }
-            "sport=$sportLabel, reps=${it.repetitionCount}, stage=${it.stageHint}, confidence=${"%.2f".format(it.confidence)}"
+            "sport=${it.inferredSportType},reps=${it.repetitionCount},stage=${it.stageHint},conf=${"%.2f".format(it.confidence)}"
         }.orEmpty()
-        val prompt = """
-            You are a concise professional AI sports coach. The image is a contact sheet of the user's most recent movement frames.
-            User question: $question
-            Local measured context: $context
-            The user is currently exercising with the sport listed in the measured context; evaluate that sport, not any other movement.
-            Answer in Chinese using at most two short sentences. Base the answer only on visible frames and measured context.
-            Give one concrete correction. If the body or a complete action is not visible, ask the user to complete one action in frame.
-            Do not diagnose medical conditions and do not invent repetition counts.
-        """.trimIndent()
+        // 与微调数据 coach_qa 样本格式一致：问题 + 一行 ctx + 简短回答约束。
+        val prompt = "用户问:$question\nctx:$context\n两句内中文回答，给一条具体纠正；身体不完整则提示全身入镜。"
         return mnnEngine.runInference(imageFile.absolutePath, prompt)
             ?.trim()
             ?.takeIf { it.isNotBlank() && !it.startsWith("{") }

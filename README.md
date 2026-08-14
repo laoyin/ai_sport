@@ -199,6 +199,44 @@ docker exec busy_cori /workspace/MNN/build-linux-converter/MNNConvert \
   --fp16 --bizCode AI_SPORT
 ```
 
+
+```bash
+Set-Location "D:\open-project\ali_ai_match\ai_sport\qwen3vl_finetune\data"
+
+$env:CUDA_VISIBLE_DEVICES="0"
+$env:PYTORCH_CUDA_ALLOC_CONF="expandable_segments:True"
+
+swift sft `
+  --model "Qwen/Qwen3-VL-2B-Instruct" `
+  --use_hf true `
+  --dataset ".\train.jsonl" `
+  --split_dataset_ratio 0 `
+  --tuner_type lora `
+  --torch_dtype bfloat16 `
+  --freeze_vit true `
+  --freeze_aligner true `
+  --target_modules all-linear `
+  --lora_rank 8 `
+  --lora_alpha 32 `
+  --lora_dropout 0.05 `
+  --learning_rate 5e-5 `
+  --num_train_epochs 15 `
+  --per_device_train_batch_size 1 `
+  --gradient_accumulation_steps 4 `
+  --max_length 4096 `
+  --max_pixels 200704 `
+  --warmup_ratio 0.1 `
+  --gradient_checkpointing true `
+  --logging_steps 1 `
+  --save_strategy epoch `
+  --save_total_limit 3 `
+  --dataset_num_proc 1 `
+  --dataloader_num_workers 0 `
+  --load_from_cache_file false `
+  --output_dir "..\output\qwen3vl_2b_sport_lora"
+```
+
+
 ---
 
 ## 九、项目进展
