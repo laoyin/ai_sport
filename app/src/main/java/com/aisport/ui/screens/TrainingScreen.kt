@@ -79,7 +79,7 @@ private fun SetupCard(
         Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(15.dp)) {
             Text(text("workout_title", "Live workout"), color = SportColors.Ink, fontSize = 23.sp, fontWeight = FontWeight.ExtraBold)
             Text(
-                text("workout_setup", "Place the phone sideways in front of you. Keep shoulders, elbows, wrists and hips in frame."),
+                text("workout_setup", "Stand the phone upright in front of you. Keep shoulders, elbows, wrists and hips in frame."),
                 color = SportColors.InkSecondary,
                 lineHeight = 21.sp
             )
@@ -154,9 +154,9 @@ private fun CameraGuideCard(text: CopyProvider) {
                 fontSize = 20.sp,
                 fontWeight = FontWeight.ExtraBold
             )
-            GuideStep("1", text("guide_step1_title", "Place phone sideways"), text("guide_step1_body", "Set it at body height, about 1.5-2 m away."))
+            GuideStep("1", text("guide_step1_title", "Stand phone upright"), text("guide_step1_body", "Set it at body height, about 1.5-2 m away."))
             GuideStep("2", text("guide_step2_title", "Keep your full body visible"), text("guide_step2_body", "Show shoulders, elbows, wrists, hips and feet."))
-            GuideStep("3", text("guide_step3_title", "Follow the countdown"), text("guide_step3_body", "Counting starts only after the 3-second preparation."))
+            GuideStep("3", text("guide_step3_title", "Follow the countdown"), text("guide_step3_body", "Counting starts only after the 5-second preparation."))
         }
     }
 }

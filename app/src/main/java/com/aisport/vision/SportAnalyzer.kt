@@ -98,27 +98,43 @@ Rules: return JSON only; ground every claim in visible evidence or measured cont
         val imageFile = File(cacheDir, "coach_question_${System.currentTimeMillis()}.jpg")
         imageFile.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 88, it) }
         val context = motionSummary?.let {
-            "sport=${it.inferredSportType}, reps=${it.repetitionCount}, stage=${it.stageHint}, confidence=${"%.2f".format(it.confidence)}"
+            val sportLabel = when (it.inferredSportType) {
+                "push_up" -> "俯卧撑 (push_up)"
+                "squat" -> "深蹲 (squat)"
+                "boxing" -> "拳击 (boxing)"
+                else -> it.inferredSportType
+            }
+            "sport=$sportLabel, reps=${it.repetitionCount}, stage=${it.stageHint}, confidence=${"%.2f".format(it.confidence)}"
         }.orEmpty()
         val prompt = """
             You are a concise professional AI sports coach. The image is a contact sheet of the user's most recent movement frames.
             User question: $question
             Local measured context: $context
+            The user is currently exercising with the sport listed in the measured context; evaluate that sport, not any other movement.
             Answer in Chinese using at most two short sentences. Base the answer only on visible frames and measured context.
             Give one concrete correction. If the body or a complete action is not visible, ask the user to complete one action in frame.
             Do not diagnose medical conditions and do not invent repetition counts.
         """.trimIndent()
-        return mnnEngine.runInference(imageFile.absolutePath, prompt)?.trim()?.takeIf { it.isNotBlank() }
+        return mnnEngine.runInference(imageFile.absolutePath, prompt)
+            ?.trim()
+            ?.takeIf { it.isNotBlank() && !it.startsWith("{") }
     }
 
     /** Produces an optional social caption from a measured workout result. */
-    fun generateHighlightCaption(bitmap: Bitmap, motionSummary: VideoMotionSummary): String? {
+    fun generateHighlightCaption(bitmap: Bitmap, motionSummary: VideoMotionSummary, languageCode: String): String? {
         if (!mnnEngine.isReady()) return null
         val imageFile = File(cacheDir, "highlight_caption_${System.currentTimeMillis()}.jpg")
         imageFile.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 88, it) }
+        // 文案语言跟随 App 当前语言设置。
+        val languageLine = if (languageCode == "zh") {
+            "Write one energetic Chinese social-media caption for an AI fitness motion highlight.\n" +
+                "Return plain text only, at most 55 Chinese characters, followed by at most 3 hashtags."
+        } else {
+            "Write one energetic English social-media caption for an AI fitness motion highlight.\n" +
+                "Return plain text only, at most 110 English characters, followed by at most 3 hashtags."
+        }
         val prompt = """
-            Write one energetic Chinese social-media caption for an AI fitness motion highlight.
-            Return plain text only, at most 55 Chinese characters, followed by at most 3 hashtags.
+            $languageLine
             Measured workout facts: sport=${motionSummary.inferredSportType}, reps=${motionSummary.repetitionCount},
             duration_ms=${motionSummary.sampleTimesMs.lastOrNull() ?: 0}, confidence=${"%.2f".format(motionSummary.confidence)}.
             Use those measured facts exactly. Do not invent a score, calories, body condition, or extra repetitions.
@@ -128,7 +144,7 @@ Rules: return JSON only; ground every claim in visible evidence or measured cont
             ?.trim()
             ?.replace(Regex("[\\r\\n]+"), " ")
             ?.take(120)
-            ?.takeIf { it.isNotBlank() }
+            ?.takeIf { it.isNotBlank() && !it.startsWith("{") }
     }
 
     private fun parse(raw: String): SportAnalysis {
@@ -162,7 +178,9 @@ Rules: return JSON only; ground every claim in visible evidence or measured cont
         motionSummary: VideoMotionSummary?
     ): SportAnalysis {
         val localSport = motionSummary?.inferredSportType
-        val localResolved = localSport in setOf("squat", "push_up") &&
+        // The local motion pipeline owns the final action type. Vision-language
+        // copy is useful for feedback, but must not relabel a counted workout.
+        val localResolved = localSport in setOf("squat", "push_up", "boxing", "sit_up") &&
             (motionSummary?.confidence ?: 0f) >= 0.5f
         val sportType = when {
             localResolved -> localSport!!
@@ -174,10 +192,25 @@ Rules: return JSON only; ground every claim in visible evidence or measured cont
         val titleBase = when (sportType) {
             "push_up" -> "俯卧撑"
             "squat" -> "深蹲"
+            "boxing" -> "拳击"
+            "sit_up" -> "仰卧起坐"
             else -> "运动动作"
         }
         val title = if (reps > 1) "${titleBase}${reps}次" else "${titleBase}分析"
-        val slogan = if (sportType == "push_up") "稳住节奏，撑出力量。" else "稳住核心，蹲出力量。"
+        val slogan = when (sportType) {
+            "push_up" -> "稳住节奏，撑出力量。"
+            "squat" -> "稳住核心，蹲出力量。"
+            "boxing" -> "拳法凌厉，守住防线。"
+            "sit_up" -> "掌控节奏，练出核心。"
+            else -> "每一次运动，都值得记录。"
+        }
+        val fallbackHighlight = when (sportType) {
+            "push_up" -> "连续的俯卧撑动作，节奏稳定。"
+            "squat" -> "连续的深蹲动作，核心收紧。"
+            "boxing" -> "连续的直拳动作，出拳与回收控制稳定。"
+            "sit_up" -> "连续的仰卧起坐动作，核心发力连贯。"
+            else -> "连续动作节奏稳定，保持专注。"
+        }
         val metrics = motionSummary?.let {
             WorkoutInsights.buildSummary(it, emptyList(), poseEstimate?.qualityHint, sportType)
         }
@@ -188,9 +221,9 @@ Rules: return JSON only; ground every claim in visible evidence or measured cont
             poseQuality = if (analysis.poseQuality != "unknown") analysis.poseQuality
                 else poseEstimate?.qualityHint ?: "unknown",
             summaryTitle = title,
-            highlight = analysis.highlight.ifBlank {
-                if (localResolved) "视频多帧姿态分析显示这是连续${titleBase}动作。" else ""
-            },
+            highlight = analysis.highlight
+                .takeIf { it.isNotBlank() && matchesSportCopy(it, sportType) }
+                ?: fallbackHighlight,
             riskTip = analysis.riskTip.ifBlank { metrics?.advice.orEmpty() },
             slogan = slogan,
             confidence = maxOf(analysis.confidence, motionSummary?.confidence?.toDouble() ?: 0.0),
@@ -200,5 +233,21 @@ Rules: return JSON only; ground every claim in visible evidence or measured cont
             bestShotLabel = metrics?.bestShotLabel.orEmpty(),
             postureAdvice = metrics?.advice.orEmpty()
         )
+    }
+
+    /** Avoid a visual-language summary for one exercise leaking into another report. */
+    private fun matchesSportCopy(text: String, sportType: String): Boolean {
+        val normalized = text.lowercase()
+        val mentionsSquat = "squat" in normalized || "深蹲" in text || "蹲" in text
+        val mentionsPushUp = "push" in normalized || "俯卧" in text || "俯臥" in text
+        val mentionsBoxing = "box" in normalized || "拳" in text
+        val mentionsSitUp = "sit-up" in normalized || "sit up" in normalized || "仰卧" in text || "仰臥" in text
+        return when (sportType) {
+            "boxing" -> !mentionsSquat && !mentionsPushUp && !mentionsSitUp
+            "squat" -> !mentionsPushUp && !mentionsBoxing && !mentionsSitUp
+            "push_up" -> !mentionsSquat && !mentionsBoxing && !mentionsSitUp
+            "sit_up" -> !mentionsSquat && !mentionsPushUp && !mentionsBoxing
+            else -> true
+        }
     }
 }

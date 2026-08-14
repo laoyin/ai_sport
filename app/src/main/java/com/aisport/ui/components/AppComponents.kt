@@ -1,8 +1,9 @@
 package com.aisport.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.animateIntAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInVertically
@@ -237,8 +238,15 @@ fun CountUpNumber(
     color: Color = SportColors.Ink,
     fontSize: androidx.compose.ui.unit.TextUnit = 38.sp
 ) {
-    val animated by animateIntAsState(targetValue = target, animationSpec = tween(450), label = "count_up")
-    Text(animated.toString(), modifier = modifier, color = color, fontWeight = FontWeight.ExtraBold, fontSize = fontSize)
+    // 动画状态用当前目标值初始化：组件被重建（切页/布局树变化）时
+    // 直接从当前值继续，绝不会出现从 0 刷回当前计数的回放。
+    val animatable = remember { Animatable(target, Int.VectorConverter) }
+    LaunchedEffect(target) {
+        if (animatable.value != target) {
+            animatable.animateTo(target, tween(450))
+        }
+    }
+    Text(animatable.value.toString(), modifier = modifier, color = color, fontWeight = FontWeight.ExtraBold, fontSize = fontSize)
 }
 
 @Composable

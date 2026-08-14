@@ -212,6 +212,17 @@ private fun RepCounterHud(state: SportUiState, text: CopyProvider) {
                 fontSize = 12.sp,
                 maxLines = 1
             )
+            if (state.livePerSportReps.size > 1) {
+                Text(
+                    state.livePerSportReps.entries.joinToString(" · ") { (sport, reps) ->
+                        "${sportTypeLabel(text, sport)} $reps"
+                    },
+                    color = Color.White.copy(alpha = 0.8f),
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 11.sp,
+                    maxLines = 1
+                )
+            }
             if (state.liveSportType == "boxing") {
                 Text(
                     "L ${state.liveLeftPunches} / R ${state.liveRightPunches}",

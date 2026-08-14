@@ -50,6 +50,9 @@ class BoxingCounter {
         private const val EXTEND_REACH = 1.55f
         private const val EXTEND_STREAK = 2
 
+        /** 高光帧入选门槛：手臂伸展度达到该值才算“真正出拳”。 */
+        const val HERO_MIN_EXTENSION = 0.6f
+
         /**
          * Scores a frame for the workout report hero image. Extension is the
          * primary signal, while pose confidence only breaks ties between two
@@ -62,6 +65,17 @@ class BoxingCounter {
             val confidence = maxOf(left.confidence, right.confidence)
             if (confidence <= 0f) return Float.NEGATIVE_INFINITY
             return strongest * 1_000f + confidence * 250f
+        }
+
+        /**
+         * 最强手臂伸展度（0~1）；两侧肩-肘-腕关键点都不可信时返回 -1，
+         * 供战报高光帧做“必须出拳”的硬性筛选。
+         */
+        fun strongestExtension(estimate: PoseEstimate): Float {
+            val left = armExtension(estimate, 5, 7, 9)
+            val right = armExtension(estimate, 6, 8, 10)
+            if (left.confidence <= 0f && right.confidence <= 0f) return -1f
+            return maxOf(left.extension, right.extension)
         }
 
         private fun armExtension(

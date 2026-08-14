@@ -20,9 +20,17 @@ import com.aisport.workout.WorkoutInsights
 
 object PosterComposer {
 
-    fun createPoster(source: Bitmap, analysis: SportAnalysis, poseEstimate: PoseEstimate? = null, sourceLabel: String = ""): Bitmap {
+    fun createPoster(
+        source: Bitmap,
+        analysis: SportAnalysis,
+        poseEstimate: PoseEstimate? = null,
+        sourceLabel: String = "",
+        perSportReps: Map<String, Int> = emptyMap()
+    ): Bitmap {
         val width = 1080
         val height = 1680
+        val multiSport = perSportReps.size > 1
+        val totalReps = if (multiSport) perSportReps.values.sum() else analysis.repetitionCount
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
 
@@ -66,19 +74,35 @@ object PosterComposer {
             color = Color.parseColor("#475569")
             textSize = 30f
         }
-        canvas.drawText(analysis.summaryTitle.ifBlank { "AI 运动战报" }, 70f, 954f, titlePaint)
         canvas.drawText(
-            "${displaySportType(analysis.sportType)} · ${displayQuality(analysis.poseQuality)} · ${WorkoutInsights.formatDuration(analysis.durationMs)}",
+            if (multiSport) "混合运动战报" else analysis.summaryTitle.ifBlank { "AI 运动战报" },
+            70f,
+            954f,
+            titlePaint
+        )
+        val sportLine = if (multiSport) {
+            perSportReps.keys.joinToString(" · ") { displaySportType(it) }
+        } else {
+            displaySportType(analysis.sportType)
+        }
+        canvas.drawText(
+            "$sportLine · ${displayQuality(analysis.poseQuality)} · ${WorkoutInsights.formatDuration(analysis.durationMs)}",
             70f,
             1004f,
             subPaint
         )
-        if (sourceLabel.isNotBlank()) {
-            canvas.drawText(sourceLabel.take(34), 70f, 1044f, subPaint)
+        val detailLine = if (multiSport) {
+            // 多运动：明细分运动次数，而不是只展示最后一个运动段。
+            perSportReps.entries.joinToString("  ·  ") { "${displaySportType(it.key)} ${it.value} 次" }
+        } else {
+            sourceLabel
+        }
+        if (detailLine.isNotBlank()) {
+            canvas.drawText(detailLine.take(40), 70f, 1044f, subPaint)
         }
 
         val statsTop = 1082f
-        drawStatCard(canvas, RectF(58f, statsTop, 292f, statsTop + 170f), "总次数", analysis.repetitionCount.toString(), "#FFF8F1")
+        drawStatCard(canvas, RectF(58f, statsTop, 292f, statsTop + 170f), "总次数", totalReps.toString(), "#FFF8F1")
         drawStatCard(canvas, RectF(310f, statsTop, 544f, statsTop + 170f), "热量消耗", WorkoutInsights.formatCalories(analysis.calories), "#F4F8FF")
         drawStatCard(canvas, RectF(562f, statsTop, 796f, statsTop + 170f), "平均节奏", WorkoutInsights.formatPace(analysis.avgRepSeconds), "#F3FBF6")
         drawStatCard(canvas, RectF(814f, statsTop, 1022f, statsTop + 170f), "可信度", "${(analysis.confidence * 100).toInt()}%", "#F9F5FF")
@@ -251,6 +275,7 @@ object PosterComposer {
         "squat" -> "深蹲"
         "push_up" -> "俯卧撑"
         "sit_up" -> "仰卧起坐"
+        "boxing" -> "拳击"
         else -> "运动"
     }
 

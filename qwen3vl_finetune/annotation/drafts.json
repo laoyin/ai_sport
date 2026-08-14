@@ -1,0 +1,161 @@
+[
+ {
+  "id": "seed01",
+  "task": "report",
+  "images": [
+   "raw/videos/live_workout_auto_0ms_92621ms_20260807_011843/overlay/0535_065912ms_pose.jpg",
+   "raw/videos/live_workout_auto_0ms_92621ms_20260807_011843/overlay/0538_066273ms_pose.jpg",
+   "raw/videos/live_workout_auto_0ms_92621ms_20260807_011843/overlay/0539_066393ms_pose.jpg",
+   "raw/videos/live_workout_auto_0ms_92621ms_20260807_011843/overlay/0540_066513ms_pose.jpg",
+   "raw/videos/live_workout_auto_0ms_92621ms_20260807_011843/overlay/0541_066633ms_pose.jpg",
+   "raw/videos/live_workout_auto_0ms_92621ms_20260807_011843/overlay/0542_066753ms_pose.jpg",
+   "raw/videos/live_workout_squat_0ms_82269ms_20260809_182629/overlay/0455_066874ms_pose.jpg"
+  ],
+  "user": "分析动作，只输出JSON:{\"sport_type\":\"squat|jumping_jack|push_up|lunge|plank|running|yoga|unknown\",\"pose_quality\":\"excellent|good|fair|needs_attention|unknown\",\"highlight\":\"简短中文\",\"risk_tip\":\"简短中文\",\"confidence\":0.0}\nctx:sport=squat,reps=12,stage=rhythm_steady,conf=0.86,quality=good,debug=knee_angle_min=71,depth_ok=12/12",
+  "assistant": "{\"sport_type\":\"squat\",\"pose_quality\":\"excellent\",\"highlight\":\"背脊保持中立位，髋膝踝联动协调。\",\"risk_tip\":\"底部时上身略有前倾，建议挺胸收腹保持重心居中。\",\"confidence\":0.86}",
+  "reviewed": true
+ },
+ {
+  "id": "seed02",
+  "task": "report",
+  "images": [
+   "raw/videos/live_workout_auto_0ms_92621ms_20260807_011843/overlay/0571_070239ms_pose.jpg",
+   "raw/videos/live_workout_squat_0ms_43450ms_20260809_181350/frames/0139_018626ms.jpg",
+   "raw/videos/live_workout_squat_0ms_43450ms_20260809_181350/frames/0138_018493ms.jpg",
+   "raw/videos/live_workout_squat_0ms_43450ms_20260809_181350/frames/0220_029656ms.jpg"
+  ],
+  "user": "分析动作，只输出JSON:{\"sport_type\":\"squat|jumping_jack|push_up|lunge|plank|running|yoga|unknown\",\"pose_quality\":\"excellent|good|fair|needs_attention|unknown\",\"highlight\":\"简短中文\",\"risk_tip\":\"简短中文\",\"confidence\":0.0}\nctx:sport=squat,reps=10,stage=grinding,conf=0.78,quality=needs_attention,debug=knee_angle_min=64,valgus_frames=3\nevents:5.2s squat_knee_valgus sev=0.62 knee alignment inward at rep 3 bottom",
+  "assistant": "{\"sport_type\":\"squat\",\"pose_quality\":\"needs_attention\",\"highlight\":\"蹲起节奏完整，全程未中断动作。\",\"risk_tip\":\"5.2秒第3次下蹲底部出现膝内扣，注意膝盖对准脚尖方向。\",\"confidence\":0.78}",
+  "reviewed": true
+ },
+ {
+  "id": "seed03",
+  "task": "report",
+  "images": [
+   "raw/videos/live_workout_pushup_0ms_57970ms_20260807_012021/frames/0200_024154ms.jpg",
+   "raw/videos/live_workout_pushup_0ms_57970ms_20260807_012021/frames/0201_024274ms.jpg",
+   "raw/videos/live_workout_pushup_0ms_57970ms_20260807_012021/frames/0204_024635ms.jpg",
+   "raw/videos/live_workout_pushup_0ms_57970ms_20260807_012021/frames/0205_024755ms.jpg"
+  ],
+  "user": "分析动作，只输出JSON:{\"sport_type\":\"squat|jumping_jack|push_up|lunge|plank|running|yoga|unknown\",\"pose_quality\":\"excellent|good|fair|needs_attention|unknown\",\"highlight\":\"简短中文\",\"risk_tip\":\"简短中文\",\"confidence\":0.0}\nctx:sport=squat,reps=8,stage=grinding,conf=0.72,quality=needs_attention,debug=hip_flex_angle_min=58,knee_angle_min=88\nevents:3.6s squat_back_round sev=0.72 hip flexion too small at rep 2 bottom, torso folding forward",
+  "assistant": "{\"sport_type\":\"squat\",\"pose_quality\":\"needs_attention\",\"highlight\":\"蹲起节奏稳定，重心未后仰。\",\"risk_tip\":\"3.6秒第2次下蹲底部腰部过度弯曲弓背，有腰椎受伤风险，请挺胸直背再蹲。\",\"confidence\":0.75}",
+  "reviewed": true
+ },
+ {
+  "id": "seed04",
+  "task": "report",
+  "images": [
+   "raw/videos/live_workout_pushup_0ms_57970ms_20260807_012021/frames/0248_029924ms.jpg",
+   "raw/videos/live_workout_pushup_0ms_57970ms_20260807_012021/frames/0249_030044ms.jpg",
+   "raw/videos/live_workout_pushup_0ms_57970ms_20260807_012021/frames/0246_029683ms.jpg",
+   "raw/videos/live_workout_pushup_0ms_57970ms_20260807_012021/frames/0247_029803ms.jpg"
+  ],
+  "user": "分析动作，只输出JSON:{\"sport_type\":\"squat|jumping_jack|push_up|lunge|plank|running|yoga|unknown\",\"pose_quality\":\"excellent|good|fair|needs_attention|unknown\",\"highlight\":\"简短中文\",\"risk_tip\":\"简短中文\",\"confidence\":0.0}\nctx:sport=push_up,reps=15,stage=rhythm_steady,conf=0.88,quality=good,debug=elbow_min=82,depth_ok=15/15",
+  "assistant": "{\"sport_type\":\"push_up\",\"pose_quality\":\"good\",\"highlight\":\"躯干全程保持一条直线，核心稳定。\",\"risk_tip\":\"后半程肩胛有轻微耸肩，注意沉肩发力。\",\"confidence\":0.88}",
+  "reviewed": true
+ },
+ {
+  "id": "seed05",
+  "task": "report",
+  "images": [
+   "raw/videos/live_workout_pushup_0ms_57970ms_20260807_012021/frames/0256_030885ms.jpg",
+   "raw/videos/live_workout_pushup_0ms_57970ms_20260807_012021/frames/0257_031005ms.jpg",
+   "raw/videos/live_workout_pushup_0ms_57970ms_20260807_012021/frames/0254_030645ms.jpg",
+   "raw/videos/live_workout_pushup_0ms_57970ms_20260807_012021/frames/0255_030765ms.jpg"
+  ],
+  "user": "分析动作，只输出JSON:{\"sport_type\":\"squat|jumping_jack|push_up|lunge|plank|running|yoga|unknown\",\"pose_quality\":\"excellent|good|fair|needs_attention|unknown\",\"highlight\":\"简短中文\",\"risk_tip\":\"简短中文\",\"confidence\":0.0}\nctx:sport=push_up,reps=12,stage=irregular,conf=0.74,quality=fair,debug=elbow_min=98,depth_ok=7/12\nevents:8.1s pushup_shallow_depth sev=0.55 elbow angle stays above 90 deg at rep 5",
+  "assistant": "{\"sport_type\":\"push_up\",\"pose_quality\":\"fair\",\"highlight\":\"动作连贯，全程无塌腰。\",\"risk_tip\":\"8.1秒第5次下放深度不足，肘角未到90度，建议放慢节奏下放到胸贴近地面。\",\"confidence\":0.74}",
+  "reviewed": true
+ },
+ {
+  "id": "seed06",
+  "task": "report",
+  "images": [
+   "raw/videos/live_workout_pushup_0ms_57970ms_20260807_012021/frames/0264_031847ms.jpg",
+   "raw/videos/live_workout_pushup_0ms_57970ms_20260807_012021/frames/0265_031967ms.jpg",
+   "raw/videos/live_workout_pushup_0ms_57970ms_20260807_012021/frames/0266_032087ms.jpg"
+  ],
+  "user": "分析动作，只输出JSON:{\"sport_type\":\"squat|jumping_jack|push_up|lunge|plank|running|yoga|unknown\",\"pose_quality\":\"excellent|good|fair|needs_attention|unknown\",\"highlight\":\"简短中文\",\"risk_tip\":\"简短中文\",\"confidence\":0.0}\nctx:sport=unknown,reps=0,stage=none,conf=0.12,quality=unknown,debug=no_person_detected=1",
+  "assistant": "{\"sport_type\":\"unknown\",\"pose_quality\":\"unknown\",\"highlight\":\"画面光线充足，适合重新拍摄。\",\"risk_tip\":\"未检测到人体，请全身入镜后重新完成一组动作。\",\"confidence\":0.15}",
+  "reviewed": true
+ },
+ {
+  "id": "seed07",
+  "task": "report",
+  "images": [
+   "raw/videos/live_workout_squat_0ms_43450ms_20260809_181350/overlay/0241_032521ms_pose.jpg",
+   "raw/videos/live_workout_squat_0ms_43450ms_20260809_181350/overlay/0240_032388ms_pose.jpg",
+   "raw/videos/live_workout_squat_0ms_43450ms_20260809_181350/overlay/0242_032688ms_pose.jpg"
+  ],
+  "user": "分析动作，只输出JSON:{\"sport_type\":\"squat|jumping_jack|push_up|lunge|plank|running|yoga|unknown\",\"pose_quality\":\"excellent|good|fair|needs_attention|unknown\",\"highlight\":\"简短中文\",\"risk_tip\":\"简短中文\",\"confidence\":0.0}\nctx:sport=squat,reps=12,stage=rhythm_steady,conf=0.86,quality=good,debug=knee_angle_min=71,depth_ok=12/12",
+  "assistant": "{\"sport_type\":\"squat\",\"pose_quality\":\"excellent\",\"highlight\":\"三帧连续观察：重心始终落在足中，背部中立位保持良好。\",\"risk_tip\":\"站起阶段膝盖有轻微前移，建议臀腿同时发力蹬地。\",\"confidence\":0.86}",
+  "reviewed": true
+ },
+ {
+  "id": "seed08",
+  "task": "coach_qa",
+  "images": [
+   "raw/videos/live_workout_squat_0ms_43450ms_20260809_181350/overlay/0157_021059ms_pose.jpg",
+   "raw/videos/live_workout_squat_0ms_43450ms_20260809_181350/overlay/0158_021192ms_pose.jpg",
+   "raw/videos/live_workout_squat_0ms_43450ms_20260809_181350/frames/0136_018227ms.jpg",
+   "raw/videos/live_workout_squat_0ms_43450ms_20260809_181350/frames/0139_018626ms.jpg",
+   "raw/videos/live_workout_squat_0ms_43450ms_20260809_181350/frames/0141_018893ms.jpg"
+  ],
+  "user": "用户问:我的深蹲哪里做得不好？\nctx:sport=squat,reps=10,stage=grinding,conf=0.78\n两句内中文回答，给一条具体纠正；身体不完整则提示全身入镜。",
+  "assistant": "{\"sport_type\":\"squat\",\"pose_quality\":\"excellent\",\"highlight\":\"三帧连续观察：重心始终落在足中，背部中立位保持良好。\",\"risk_tip\":\"整体节奏可以，下蹲时让膝盖对准脚尖方向，重心压在全脚掌中部即可改善。\",\"confidence\":0.86}",
+  "reviewed": true
+ },
+ {
+  "id": "seed09",
+  "task": "coach_qa",
+  "images": [
+   "raw/videos/live_workout_pushup_0ms_57970ms_20260807_012021/overlay/0433_052201ms_pose.jpg",
+   "raw/videos/live_workout_pushup_0ms_57970ms_20260807_012021/overlay/0256_030885ms_pose.jpg",
+   "raw/videos/live_workout_pushup_0ms_57970ms_20260807_012021/overlay/0257_031005ms_pose.jpg"
+  ],
+  "user": "用户问:我的动作有什么问题？\nctx:sport=push_up,reps=12,stage=irregular,conf=0.74\n两句内中文回答，给一条具体纠正；身体不完整则提示全身入镜。",
+  "assistant": "{\"sport_type\":\"push_up\",\"pose_quality\":\"excellent\",\"highlight\":\"三帧连续观察：重心始终落在足中，背部中立位保持良好。\",\"risk_tip\":\"整体节奏可以，动作非常好，手臂垂直贴身体会更好\",\"confidence\":0.86}",
+  "reviewed": true
+ },
+ {
+  "id": "seed10",
+  "task": "coach_qa",
+  "images": [
+   "raw/videos/live_workout_squat_0ms_43450ms_20260809_181350/frames/0135_018093ms.jpg",
+   "raw/videos/live_workout_squat_0ms_43450ms_20260809_181350/frames/0136_018227ms.jpg",
+   "raw/videos/live_workout_squat_0ms_43450ms_20260809_181350/frames/0137_018360ms.jpg",
+   "raw/videos/live_workout_squat_0ms_43450ms_20260809_181350/frames/0139_018626ms.jpg"
+  ],
+  "user": "用户问:我刚才做的怎么样？\nctx:sport=squat,reps=12,stage=rhythm_steady,conf=0.86\n两句内中文回答，给一条具体纠正；身体不完整则提示全身入镜。",
+  "assistant": "{\"sport_type\":\"squat\",\"pose_quality\":\"excellent\",\"highlight\":\"根据实测，你刚完成了12次深蹲，节奏稳定。\",\"risk_tip\":\"继续保持背部挺直，下一组试试放慢下放速度。\",\"confidence\":0.86}",
+  "reviewed": true
+ },
+ {
+  "id": "seed11",
+  "task": "coach_qa",
+  "images": [
+   "raw/videos/live_workout_squat_0ms_43450ms_20260809_181350/overlay/0310_041818ms_pose.jpg",
+   "raw/videos/live_workout_squat_0ms_43450ms_20260809_181350/overlay/0311_041951ms_pose.jpg",
+   "raw/videos/live_workout_squat_0ms_43450ms_20260809_181350/overlay/0312_042118ms_pose.jpg",
+   "raw/videos/live_workout_squat_0ms_43450ms_20260809_181350/overlay/0314_042451ms_pose.jpg"
+  ],
+  "user": "用户问:帮我看看动作对不对\nctx:sport=unknown,reps=0,stage=none,conf=0.15\n两句内中文回答，给一条具体纠正；身体不完整则提示全身入镜。",
+  "assistant": "{\"sport_type\":\"unknown\",\"pose_quality\":\"excellent\",\"highlight\":\"当前画面没有拍到完整身体，无法判断动作。请把全身纳入镜头后再完成一次完整动作，我再帮你分析。\",\"risk_tip\":\"当前画面没有拍到完整身体，无法判断动作。请把全身纳入镜头后再完成一次完整动作，我再帮你分析。\",\"confidence\":0.86}",
+  "reviewed": true
+ },
+ {
+  "id": "6htowcy3amb",
+  "task": "report",
+  "images": [
+   "raw/videos/live_workout_squat_0ms_82269ms_20260809_182629/overlay/0457_067208ms_pose.jpg",
+   "raw/videos/live_workout_squat_0ms_82269ms_20260809_182629/overlay/0458_067341ms_pose.jpg",
+   "raw/videos/live_workout_squat_0ms_82269ms_20260809_182629/overlay/0459_067474ms_pose.jpg",
+   "raw/videos/live_workout_squat_0ms_82269ms_20260809_182629/overlay/0460_067640ms_pose.jpg",
+   "raw/videos/live_workout_squat_0ms_82269ms_20260809_182629/overlay/0461_067774ms_pose.jpg",
+   "raw/videos/live_workout_squat_0ms_82269ms_20260809_182629/overlay/0462_067941ms_pose.jpg"
+  ],
+  "user": "用户问:帮我看看动作对不对\nctx:sport=squat,reps=4,stage=none,conf=0.95\n两句内中文回答，给一条具体纠正；身体不完整则提示全身入镜。",
+  "assistant": "{\"sport_type\":\"unknown\",\"pose_quality\":\"excellent\",\"highlight\":\"腰部弯曲过度了，小心受伤\",\"risk_tip\":\"腰部弯曲过度了，小心受伤\",\"confidence\":0.86}",
+  "reviewed": true
+ }
+]

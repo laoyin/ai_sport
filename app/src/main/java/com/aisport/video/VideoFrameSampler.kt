@@ -76,6 +76,10 @@ object VideoFrameSampler {
             var bestSquat = CandidateFrame()
             var bestPushup = CandidateFrame()
             var bestBoxing = CandidateFrame()
+            // 硬门槛打擂候选：只接受动作到位的帧，战报图优先从这里选。
+            var heroSquat = CandidateFrame()
+            var heroPushup = CandidateFrame()
+            var heroBoxing = CandidateFrame()
 
             for (index in 0 until sampleCount) {
                 val timeMs = if (durationMs <= 0L) {
@@ -109,11 +113,33 @@ object VideoFrameSampler {
                 val boxingPriority = BoxingCounter.bestShotPriority(estimate)
                 bestBoxing = bestBoxing.promoteIfBetter(boxingPriority, normalized, estimate, timeMs)
 
+                // 战报图硬性姿态门槛：深蹲必须蹲到底、俯卧撑必须是躯干水平的
+                // 最低点、拳击必须手臂伸展，不满足的帧不得入选。
+                if (sample.squatAngle.isFinite() && sample.squatAngle <= 135f && sample.score >= 0.30f) {
+                    heroSquat = heroSquat.promoteIfBetter(squatPriority, normalized, estimate, timeMs)
+                }
+                if (
+                    sample.pushupAngle.isFinite() && sample.pushupAngle <= 130f &&
+                    sample.score >= 0.30f && sample.torsoHorizontal >= 0.5f &&
+                    shoulderWristHipVisible(estimate)
+                ) {
+                    heroPushup = heroPushup.promoteIfBetter(pushupPriority, normalized, estimate, timeMs)
+                }
+                if (
+                    boxingPriority.isFinite() &&
+                    BoxingCounter.strongestExtension(estimate) >= BoxingCounter.HERO_MIN_EXTENSION
+                ) {
+                    heroBoxing = heroBoxing.promoteIfBetter(boxingPriority, normalized, estimate, timeMs)
+                }
+
                 if (
                     bestQuality.bitmap !== normalized &&
                     bestSquat.bitmap !== normalized &&
                     bestPushup.bitmap !== normalized &&
-                    bestBoxing.bitmap !== normalized
+                    bestBoxing.bitmap !== normalized &&
+                    heroSquat.bitmap !== normalized &&
+                    heroPushup.bitmap !== normalized &&
+                    heroBoxing.bitmap !== normalized
                 ) {
                     normalized.recycle()
                 }
@@ -127,10 +153,18 @@ object VideoFrameSampler {
             val selectedSport = motionSummary.inferredSportType
                 .takeUnless { it == "unknown" }
                 ?: forcedSportType
+            // 战报图必须是动作到位的帧：优先取硬门槛候选，扫描无结果时
+            // 才退回逐帧打擂候选，避免无效帧靠检测分胜出。
             val representative = when (selectedSport) {
-                "squat" -> if (bestSquat.bitmap != null) bestSquat else bestQuality
-                "push_up" -> if (bestPushup.bitmap != null) bestPushup else bestQuality
-                "boxing" -> if (bestBoxing.bitmap != null) bestBoxing else bestQuality
+                "squat" -> heroSquat.takeIf { it.bitmap != null }
+                    ?: bestSquat.takeIf { it.bitmap != null }
+                    ?: bestQuality
+                "push_up" -> heroPushup.takeIf { it.bitmap != null }
+                    ?: bestPushup.takeIf { it.bitmap != null }
+                    ?: bestQuality
+                "boxing" -> heroBoxing.takeIf { it.bitmap != null }
+                    ?: bestBoxing.takeIf { it.bitmap != null }
+                    ?: bestQuality
                 else -> bestQuality
             }
 
@@ -192,6 +226,23 @@ object VideoFrameSampler {
         val depth = ((180f - sample.squatAngle.safeAngle()) / 100f).coerceIn(0f, 1f)
         return depth * 1_000f + sample.score * 250f
     }
+
+    /**
+     * 俯卧撑高光帧的入镜门槛：肩、腕、髋三组关键点至少各有一个可信点，
+     * 排除只拍到腿部等无效帧。
+     */
+    private fun shoulderWristHipVisible(estimate: PoseEstimate): Boolean {
+        val shoulderVisible = (5..6).any { hasConfidentPoint(estimate, it, 0.30f) }
+        val wristVisible = (9..10).any { hasConfidentPoint(estimate, it, 0.30f) }
+        val hipVisible = (11..12).any { hasConfidentPoint(estimate, it, 0.30f) }
+        return shoulderVisible && wristVisible && hipVisible
+    }
+
+    private fun hasConfidentPoint(
+        estimate: PoseEstimate,
+        index: Int,
+        threshold: Float
+    ): Boolean = estimate.keypoints.getOrNull(index)?.confidence?.let { it >= threshold } == true
 
     private fun createPreviewBitmap(frame: Bitmap): Bitmap {
         val maxEdge = PoseSamplingConfig.EXPORT_PREVIEW_MAX_EDGE

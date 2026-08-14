@@ -49,6 +49,7 @@ import com.aisport.ui.components.SecondaryActionButton
 import com.aisport.ui.components.SectionCard
 import com.aisport.ui.components.StatChip
 import com.aisport.ui.reportHeadline
+import com.aisport.ui.sportTypeLabel
 import com.aisport.ui.theme.SportColors
 import com.aisport.ui.theme.SportShapes
 import com.aisport.video.VideoMotionSummary
@@ -59,6 +60,8 @@ import com.aisport.workout.WorkoutInsights
 fun ReportScreen(
     analysis: SportAnalysis?,
     motionSummary: VideoMotionSummary?,
+    perSportReps: Map<String, Int> = emptyMap(),
+    perSportAnalyses: List<SportAnalysis> = emptyList(),
     samples: List<ExerciseFrameSample>,
     fallbackQuality: String?,
     poster: Bitmap?,
@@ -106,6 +109,47 @@ fun ReportScreen(
                     pace = metrics.averageRepSeconds,
                     paceValue = WorkoutInsights.formatPace(metrics.averageRepSeconds)
                 )
+            }
+            EnterAnimation(delayMs = 90) {
+                if (perSportReps.size > 1) {
+                    Card(
+                        shape = RoundedCornerShape(SportShapes.Card),
+                        colors = CardDefaults.cardColors(containerColor = SportColors.Surface)
+                    ) {
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text("report_multi_title", "Multi-sport breakdown"),
+                                color = SportColors.Ink,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp
+                            )
+                            perSportReps.forEach { (sport, reps) ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(sportTypeLabel(text, sport), color = SportColors.InkSecondary, fontSize = 14.sp)
+                                    Text(
+                                        format("workout_reps", arrayOf(reps)),
+                                        color = SportColors.Ink,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 14.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            EnterAnimation(delayMs = 105) {
+                // 多运动会话：每个运动一张独立分析卡（各自的 VL 视觉判断与实测次数）。
+                if (perSportAnalyses.size > 1) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        perSportAnalyses.forEach { item ->
+                            PerSportAnalysisCard(item, text, format)
+                        }
+                    }
+                }
             }
             EnterAnimation(delayMs = 120) {
                 CoachAdviceCard(
@@ -201,6 +245,46 @@ private fun MotionHighlightCard(
                         onClick = onShare
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PerSportAnalysisCard(
+    item: SportAnalysis,
+    text: CopyProvider,
+    format: (String, Array<out Any>) -> String
+) {
+    Card(
+        shape = RoundedCornerShape(SportShapes.Card),
+        colors = CardDefaults.cardColors(containerColor = SportColors.Surface)
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    sportTypeLabel(text, item.sportType),
+                    color = SportColors.Ink,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 15.sp
+                )
+                Text(
+                    format("workout_reps", arrayOf(item.repetitionCount)),
+                    color = SportColors.BrandDark,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp
+                )
+            }
+            if (item.highlight.isNotBlank()) {
+                Text(item.highlight, color = SportColors.InkSecondary, fontSize = 13.sp, lineHeight = 18.sp)
+            }
+            val advice = item.postureAdvice.ifBlank { item.riskTip }
+            if (advice.isNotBlank()) {
+                Text(advice, color = SportColors.InkMuted, fontSize = 12.sp, lineHeight = 17.sp)
             }
         }
     }

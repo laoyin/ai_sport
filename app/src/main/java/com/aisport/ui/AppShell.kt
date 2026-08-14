@@ -178,6 +178,8 @@ fun SportAppShell(
                         AppSection.REPORT -> ReportScreen(
                             analysis = state.analysis,
                             motionSummary = state.motionSummary,
+                            perSportReps = state.perSportReps,
+                            perSportAnalyses = state.perSportAnalyses,
                             samples = state.frameSamples,
                             fallbackQuality = state.poseEstimate?.qualityHint,
                             poster = state.posterBitmap,

@@ -5,6 +5,7 @@
 
 #include <cerrno>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <memory>
 #include <sstream>
@@ -68,6 +69,107 @@ std::string BuildErrorJson(const std::string& error) {
            JsonEscape(error) + "\"}";
 }
 
+// 退化输出检测：采样异常时模型会刷同一 token（整屏 '!'）或输出无效字节流
+// （ASCII 符号 + 0xA1~0xF9 非法起始字节）。后者会让 NewStringUTF 触发
+// CheckJNI abort 直接崩进程，必须严格校验 UTF-8 合法性；另用单字节占比拦
+// 重复型乱码。正常中文回复 UTF-8 字节分布分散，不会误伤。
+bool IsDegenerateText(const std::string& text) {
+    if (text.size() >= 48) {
+        size_t count[256] = {0};
+        unsigned char most = 0;
+        for (unsigned char c : text) {
+            if (++count[c] > count[most]) most = c;
+        }
+        if (count[most] * 2 > text.size()) return true;
+    }
+    // 严格 UTF-8 逐字节校验（拒绝 C0/80 超长编码与非法续字节）。
+    size_t i = 0;
+    const size_t n = text.size();
+    while (i < n) {
+        const unsigned char c = static_cast<unsigned char>(text[i]);
+        int extra;
+        if (c < 0x80) {
+            extra = 0;
+        } else if ((c & 0xE0) == 0xC0) {
+            if (c < 0xC2) return true;
+            extra = 1;
+        } else if ((c & 0xF0) == 0xE0) {
+            extra = 2;
+        } else if ((c & 0xF8) == 0xF0) {
+            if (c > 0xF4) return true;
+            extra = 3;
+        } else {
+            return true;
+        }
+        if (i + extra >= n) return true;
+        for (int k = 1; k <= extra; ++k) {
+            const unsigned char b = static_cast<unsigned char>(text[i + k]);
+            if ((b & 0xC0) != 0x80) return true;
+        }
+        i += extra + 1;
+    }
+    return false;
+}
+
+// 模型输出转 jstring 的安全通道：自行解码 UTF-8 并用 NewString（UTF-16）返回，
+// 彻底绕开 NewStringUTF 的 Modified UTF-8 校验（无效字节会触发 CheckJNI abort
+// 直接崩进程）；4 字节辅助平面字符（emoji）转代理对，无效字节替换为 U+FFFD。
+jstring SafeNewString(JNIEnv* env, const std::string& text) {
+    std::u16string utf16;
+    utf16.reserve(text.size());
+    size_t i = 0;
+    const size_t n = text.size();
+    while (i < n) {
+        const unsigned char c = static_cast<unsigned char>(text[i]);
+        uint32_t cp = 0;
+        int extra = 0;
+        if (c < 0x80) {
+            cp = c;
+        } else if ((c & 0xE0) == 0xC0) {
+            cp = c & 0x1F;
+            extra = 1;
+        } else if ((c & 0xF0) == 0xE0) {
+            cp = c & 0x0F;
+            extra = 2;
+        } else if ((c & 0xF8) == 0xF0) {
+            cp = c & 0x07;
+            extra = 3;
+        } else {
+            utf16.push_back(0xFFFD);
+            ++i;
+            continue;
+        }
+        if (i + extra >= n) {
+            utf16.push_back(0xFFFD);
+            break;
+        }
+        bool valid = true;
+        for (int k = 1; k <= extra; ++k) {
+            const unsigned char b = static_cast<unsigned char>(text[i + k]);
+            if ((b & 0xC0) != 0x80) {
+                valid = false;
+                break;
+            }
+            cp = (cp << 6) | (b & 0x3F);
+        }
+        if (!valid || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) {
+            utf16.push_back(0xFFFD);
+            ++i;
+            continue;
+        }
+        if (cp < 0x10000) {
+            utf16.push_back(static_cast<char16_t>(cp));
+        } else {
+            cp -= 0x10000;
+            utf16.push_back(static_cast<char16_t>(0xD800 + (cp >> 10)));
+            utf16.push_back(static_cast<char16_t>(0xDC00 + (cp & 0x3FF)));
+        }
+        i += extra + 1;
+    }
+    return env->NewString(reinterpret_cast<const jchar*>(utf16.data()),
+                          static_cast<jsize>(utf16.size()));
+}
+
 std::string GetParentDir(const std::string& path) {
     const auto pos = path.find_last_of('/');
     if (pos == std::string::npos) {
@@ -121,6 +223,13 @@ bool ApplyRuntimeConfig(MNN::Transformer::Llm* llm, const std::string& tmpPath) 
     ok &= ApplyConfig(llm, "{\"attention_mode\":9}");  // 8(flash attention) + 1(Int8 Q,K)，decode +4~5%、prefill +15~40%（2026-08-06 A/B 实测）
     ok &= ApplyConfig(llm, "{\"cpu_sme2_neon_division_ratio\":41}");
     ok &= ApplyConfig(llm, "{\"cpu_sme_core_num\":2}");
+    // 确定性解码 + 防退化循环：默认 mixed 采样（temperature=0.7 随机）会让 int4
+    // 模型概率性生成不出终止 token；纯 greedy 又无重复惩罚，实测会陷入同一
+    // token 死循环顶满上限输出乱码。mixed 仅取 [penalty, greedy]：先重复惩罚
+    // 再 argmax，无随机性且能打破循环（见 sampler.cpp configMixed）。
+    ok &= ApplyConfig(llm, "{\"sampler_type\":\"mixed\"}");
+    ok &= ApplyConfig(llm, "{\"mixed_samplers\":[\"penalty\",\"greedy\"]}");
+    ok &= ApplyConfig(llm, "{\"repetition_penalty\":1.2}");
     ok &= ApplyConfig(llm, "{\"enable_debug\":false}");
     ok &= ApplyConfig(llm, "{\"use_mmap\":false}");
     return ok;
@@ -189,7 +298,10 @@ struct MnnContext {
     std::string configPath;
     std::string modelDir;
     std::string tmpDir;
-    int maxNewTokens = 768;
+    // 三个调用点（报告 JSON ~75 tokens、教练问答两句话、高光文案 ≤120 字符）
+    // 均为短输出。上限 160 避免模型不自然终止时硬生成到 768 token：
+    // 降频设备上 768 token 要等 60~90s，而 160 token 最坏 ~18s。
+    int maxNewTokens = 160;
 };
 #else
 struct MnnContext {
@@ -273,8 +385,16 @@ Java_com_aisport_engine_MnnEngine_nativeRunInference(
             LogPerfSummary(ctx->llm.get(), callStartMs, false);
             return env->NewStringUTF(BuildErrorJson("empty llm response").c_str());
         }
+        // 退化守卫：采样异常时模型会刷同一 token 顶满上限（实测出现整屏 "!"），
+        // 乱码不得泄露到 UI/TTS；返回错误 JSON 让 Kotlin 层走兜底话术。
+        if (IsDegenerateText(result)) {
+            __android_log_print(ANDROID_LOG_WARN, "AI_SPORT_JNI",
+                                "degenerate llm output rejected (len=%zu)", result.size());
+            LogPerfSummary(ctx->llm.get(), callStartMs, false);
+            return env->NewStringUTF(BuildErrorJson("degenerate llm output").c_str());
+        }
         LogPerfSummary(ctx->llm.get(), callStartMs, true);
-        return env->NewStringUTF(result.c_str());
+        return SafeNewString(env, result);
     } catch (const std::exception& e) {
         return env->NewStringUTF(BuildErrorJson(e.what()).c_str());
     } catch (...) {

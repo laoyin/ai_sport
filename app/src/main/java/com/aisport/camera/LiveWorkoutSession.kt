@@ -36,7 +36,8 @@ data class LiveWorkoutMetrics(
     val sourceHeight: Int,
     val leftPunchCount: Int = 0,
     val rightPunchCount: Int = 0,
-    val coachCue: CoachCue? = null
+    val coachCue: CoachCue? = null,
+    val perSportReps: Map<String, Int> = emptyMap()
 )
 
 data class LiveWorkoutSnapshot(
@@ -48,7 +49,8 @@ data class LiveWorkoutSnapshot(
     val candidateFrames: List<SampledPoseFrame>,
     val sourceLabel: String,
     val runtimeLog: String = "",
-    val coachEvents: List<CoachCue> = emptyList()
+    val coachEvents: List<CoachCue> = emptyList(),
+    val perSportReps: Map<String, Int> = emptyMap()
 )
 
 class LiveWorkoutSession(
@@ -56,6 +58,11 @@ class LiveWorkoutSession(
     private val repCounter: NativeRepCounter?,
     private val forcedSportType: String = "auto"
 ) {
+
+    // 多运动切换：当前生效的计数模式，语音/手动切换会在运行时改变它；
+    // 单运动会话中它全程等于构造参数，行为与旧版完全一致。
+    @Volatile
+    private var activeSportType: String = forcedSportType
 
     companion object {
         private const val TAG = "LiveWorkoutSession"
@@ -114,14 +121,22 @@ class LiveWorkoutSession(
     private var lastPerfLogMs = 0L
     private var lastProcessedIntervalMs = 0L
     private val runtimeLog = StringBuilder()
-    private val boxingCounter = BoxingCounter()
+    private var boxingCounter = BoxingCounter()
     private val boxingSignals = mutableListOf<Float>()
+    // 分运动计数账本与段起点：切换时把当前段展示累计值入账，
+    // finish() 只对当前段做聚合推理，再与账本合并输出各运动最终次数。
+    private val repsBySport = linkedMapOf<String, Int>()
+    private var segmentStartSampleIndex = 0
+    private var segmentStartMotionIndex = 0
     private val realtimeCoach = RealtimeCoach()
     private var liveSquatCount = 0
     private var liveSquatDownStreak = 0
     private var liveSquatUpStreak = 0
     private var liveSquatIsDown = false
     private val squatSignals = mutableListOf<Float>()
+    // 俯卧撑展示值下限：无效帧时尾部窗口摘要可能塌到 0，
+    // 展示/入账不得低于身体有效时已达到的累计值（否则 UI 大数字会闪 0）。
+    private var liveShownFloor = 0
 
     // finish() 在主线程执行聚合时，CameraX 分析回调是异步 unbind 的，
     // 迟到帧仍会往 samples 列表写入，与主线程遍历互撞（CME 崩溃）。
@@ -132,11 +147,102 @@ class LiveWorkoutSession(
     @Synchronized
     fun recentFrames(maxCount: Int = 6): List<SampledPoseFrame> = sampledPoseFrames.takeLast(maxCount)
 
+    /**
+     * 当前段的实时摘要，供教练问答等取运动/次数上下文。
+     * uiState.motionSummary 在实时训练中始终为 null（只在结束后才赋值），
+     * 问答必须从这里拿当前运动的摘要，否则 prompt 缺失运动上下文。
+     */
+    @Synchronized
+    fun currentSummary(): VideoMotionSummary {
+        val summary = latestSummary
+        // 推理尚未收敛时（如语音切换运动后的瞬间）退回用户当前选定的
+        // 运动模式，避免问答上下文缺失或停留在上一个运动。
+        return if (summary.inferredSportType == "unknown" && activeSportType != "auto") {
+            summary.copy(inferredSportType = activeSportType)
+        } else {
+            summary
+        }
+    }
+
+    /**
+     * 运行中切换计数模式（语音“切换深蹲”）。顺序：先把当前段展示累计值入账，
+     * 再重置目标运动状态机，最后翻转 activeSportType——“先入账再重置”
+     * 保证在途计数不丢不重。未实际切换（同模式/已结束）返回 false，
+     * 调用方据此决定语音话术。
+     */
+    @Synchronized
+    fun switchSport(newSport: String): Boolean {
+        if (finished || newSport == activeSportType) return false
+        val previous = activeSportType
+        val shownCount = latestSummary.repetitionCount
+        if (shownCount > 0) {
+            repsBySport[previous] = (repsBySport[previous] ?: 0) + shownCount
+        }
+        resetLiveStateFor(newSport)
+        segmentStartSampleIndex = samples.size
+        segmentStartMotionIndex = motionSamples.size
+        activeSportType = newSport
+        recordLog("sport_switch from=$previous to=$newSport banked_reps=$shownCount")
+        return true
+    }
+
+    /** 各运动累计次数（账本 + 当前段展示值），供 UI 实时显示“深蹲10 · 俯卧撑8”。 */
+    @Synchronized
+    fun liveRepsBySport(): Map<String, Int> {
+        val merged = linkedMapOf<String, Int>()
+        merged.putAll(repsBySport)
+        val shown = latestSummary.repetitionCount
+        if (shown > 0) {
+            merged[activeSportType] = (merged[activeSportType] ?: 0) + shown
+        }
+        return merged
+    }
+
+    private fun livePerSportReps(): Map<String, Int> =
+        if (repsBySport.isEmpty()) emptyMap() else liveRepsBySport()
+
+    private fun resetLiveStateFor(sport: String) {
+        when (sport) {
+            "squat" -> {
+                liveSquatCount = 0
+                liveSquatDownStreak = 0
+                liveSquatUpStreak = 0
+                liveSquatIsDown = false
+                squatSignals.clear()
+            }
+            "push_up" -> {
+                livePushUpCount = 0
+                livePushUpDownStreak = 0
+                livePushUpUpStreak = 0
+                livePushUpIsDown = false
+                liveModelCount = 0
+                liveModelDownStreak = 0
+                liveModelUpStreak = 0
+                liveModelIsDown = false
+                liveModelAction = "warming_up"
+                liveModelStage = "warming_up"
+                pushUpGateState = PushUpGateState.INVALID
+                pushUpReadyStreak = 0
+                pushUpInvalidStreak = 0
+                pushUpDriftStreak = 0
+                pushUpCountOffset = 0
+                pushUpCountingActivated = false
+            }
+            "boxing" -> {
+                boxingCounter = BoxingCounter()
+                boxingSignals.clear()
+            }
+        }
+        liveShownFloor = 0
+        lastValidSummary = null
+        latestSummary = VideoMotionSummary()
+    }
+
     fun processFrame(frame: Bitmap, timestampMs: Long): LiveWorkoutMetrics? {
         if (finished) return null
         if (startTimestampMs == 0L) {
             startTimestampMs = timestampMs
-            recordLog("session_start timestamp_ms=$timestampMs forced_sport=$forcedSportType")
+            recordLog("session_start timestamp_ms=$timestampMs forced_sport=$activeSportType")
         }
         if (lastSampleTimestampMs != 0L && timestampMs - lastSampleTimestampMs < PoseSamplingConfig.SAMPLE_INTERVAL_MS) {
             skippedFrameCount += 1
@@ -155,7 +261,7 @@ class LiveWorkoutSession(
         val estimate = poseEstimator(frame, elapsedMs)
         val sample = ExerciseAnalyzer.buildFrameSample(elapsedMs, estimate)
         samples += sample
-        val coachCue = realtimeCoach.evaluate(sample, forcedSportType)
+        val coachCue = realtimeCoach.evaluate(sample, activeSportType)
         // 直接接管分析器新建的位图 (回调后不再被使用)，避免每帧 1.2MB 的冗余 copy。
         sampledPoseFrames += SampledPoseFrame(
             timeMs = elapsedMs,
@@ -177,7 +283,7 @@ class LiveWorkoutSession(
         val boxingPriority = BoxingCounter.bestShotPriority(estimate)
         bestBoxing = bestBoxing.promoteIfBetter(boxingPriority, frame, estimate, elapsedMs)
 
-        if (forcedSportType == "boxing") {
+        if (activeSportType == "boxing") {
             val boxing = boxingCounter.update(estimate)
             boxingSignals += boxing.signal
             latestSummary = VideoMotionSummary(
@@ -207,11 +313,12 @@ class LiveWorkoutSession(
                 sourceWidth = frame.width,
                 sourceHeight = frame.height,
                 leftPunchCount = boxing.leftCount,
-                rightPunchCount = boxing.rightCount
+                rightPunchCount = boxing.rightCount,
+                perSportReps = livePerSportReps()
             )
         }
 
-        if (forcedSportType == "squat") {
+        if (activeSportType == "squat") {
             // 深蹲专属实时路径：膝盖角累计状态机。尾部窗口规则计数只适合
             // finish() 的完整序列，实时界面必须用只增不减的累计计数，
             // 否则停止前数字会随窗口滑动而缩水（与俯卧撑同理）。
@@ -251,7 +358,8 @@ class LiveWorkoutSession(
                 overlayBitmap = PoseDebugRenderer.renderThumbnail(frame, estimate, "${liveSquatCount} reps", 540, false),
                 sourceWidth = frame.width,
                 sourceHeight = frame.height,
-                coachCue = coachCue
+                coachCue = coachCue,
+                perSportReps = livePerSportReps()
             )
         }
 
@@ -261,10 +369,10 @@ class LiveWorkoutSession(
             null
         }
         val bodyIsUsable = bodyVisibilityDecision?.valid != false
-        if (forcedSportType != "squat" && bodyIsUsable) {
+        if (activeSportType != "squat" && bodyIsUsable) {
             updateLivePushUpCounter(sample)
         }
-        if (forcedSportType == "auto" && bodyIsUsable) {
+        if (activeSportType == "auto" && bodyIsUsable) {
             motionSamples += sample
         }
         val gateDecision = when {
@@ -283,7 +391,7 @@ class LiveWorkoutSession(
                 motionSamples += sample
                 motionSamples
             }
-            forcedSportType == "auto" -> motionSamples
+            activeSportType == "auto" -> motionSamples
             else -> motionSamples
         }
 
@@ -293,7 +401,7 @@ class LiveWorkoutSession(
         // live path uses the rule summary for the recent tail and the single
         // newest MNN window below; finish() still runs the full sequence.
         val recentSummaryInput = summaryInput.takeLast(NativeRepCounter.SEQ_LEN * 2)
-        val tailRuleSummary = ExerciseAnalyzer.analyze(recentSummaryInput, forcedSportType)
+        val tailRuleSummary = ExerciseAnalyzer.analyze(recentSummaryInput, activeSportType)
         val rawSummary = tailRuleSummary.copy(
             debug = "live_tail=${recentSummaryInput.size} | ${tailRuleSummary.debug}"
         )
@@ -313,7 +421,7 @@ class LiveWorkoutSession(
             )
             else -> rawSummary
         }
-        if (repCounter == null && forcedSportType == "auto" && livePushUpCount > 0) {
+        if (repCounter == null && activeSportType == "auto" && livePushUpCount > 0) {
             latestSummary = latestSummary.copy(
                 inferredSportType = "push_up",
                 repetitionCount = max(latestSummary.repetitionCount, livePushUpCount),
@@ -324,7 +432,7 @@ class LiveWorkoutSession(
         // A model prediction is not allowed to bypass the body-visibility gate.
         // This is especially important in auto mode: a close-up face/torso can
         // look like a push-up to the temporal model, but it is not valid input.
-        if (bodyIsUsable && latestSummary.repetitionCount == 0 && modelCount > 0 && forcedSportType != "squat") {
+        if (bodyIsUsable && latestSummary.repetitionCount == 0 && modelCount > 0 && activeSportType != "squat") {
             latestSummary = latestSummary.copy(
                 inferredSportType = "push_up",
                 repetitionCount = max(latestSummary.repetitionCount, modelCount),
@@ -336,9 +444,9 @@ class LiveWorkoutSession(
         // The live display is cumulative. The tail rule summary is only a
         // short diagnostic signal and must not replace the count accumulated
         // by the live state machines.
-        if (bodyIsUsable && forcedSportType != "squat") {
+        if (bodyIsUsable && activeSportType != "squat") {
             val cumulativeCount = max(livePushUpCount, liveModelCount)
-            if (forcedSportType == "auto") {
+            if (activeSportType == "auto") {
                 // A short tail rule summary can count a noisy head movement.
                 // Auto live display must use only cumulative state machines.
                 latestSummary = latestSummary.copy(
@@ -355,6 +463,18 @@ class LiveWorkoutSession(
                     debug = "${latestSummary.debug} | cumulative_live_count=$cumulativeCount"
                 )
             }
+        }
+        // 无效帧（人离开/起身对手机说话）不允许把展示计数拉回 0：
+        // 记住身体有效时的峰值作为下限，切换运动时随状态机一起重置。
+        if (bodyIsUsable) {
+            if (latestSummary.repetitionCount > liveShownFloor) {
+                liveShownFloor = latestSummary.repetitionCount
+            }
+        } else if (latestSummary.repetitionCount < liveShownFloor) {
+            latestSummary = latestSummary.copy(
+                repetitionCount = liveShownFloor,
+                debug = "${latestSummary.debug} | shown_floor=$liveShownFloor"
+            )
         }
 
         val now = SystemClock.elapsedRealtime()
@@ -401,7 +521,8 @@ class LiveWorkoutSession(
             ),
             sourceWidth = frame.width,
             sourceHeight = frame.height,
-            coachCue = coachCue
+            coachCue = coachCue,
+            perSportReps = livePerSportReps()
         )
     }
 
@@ -409,18 +530,22 @@ class LiveWorkoutSession(
         finished = true
         // 冻结快照：方法体内以下名字全部指向不可变副本，
         // 与相机线程的迟到写入彻底隔离。
-        val samples = this.samples.toList()
-        val motionSamples = this.motionSamples.toList()
+        val allSamples = this.samples.toList()
+        val allMotionSamples = this.motionSamples.toList()
         val sampledPoseFrames = this.sampledPoseFrames.toList()
-        if (samples.isEmpty()) {
+        if (allSamples.isEmpty()) {
             recordLog("session_finish empty_samples=true")
             return null
         }
-        val summaryInput = if (shouldGatePushUp() || forcedSportType == "auto") motionSamples else samples
-        val rawSummary = if (forcedSportType == "boxing") {
+        // 多运动：聚合推理只用当前段样本，避免跨段串计数；
+        // 单运动会话段起点为 0，与全序列等价。
+        val samples = allSamples.subList(minOf(segmentStartSampleIndex, allSamples.size), allSamples.size)
+        val motionSamples = allMotionSamples.subList(minOf(segmentStartMotionIndex, allMotionSamples.size), allMotionSamples.size)
+        val summaryInput = if (shouldGatePushUp() || activeSportType == "auto") motionSamples else samples
+        val rawSummary = if (activeSportType == "boxing") {
             latestSummary
         } else if (
-            forcedSportType == "auto" && motionSamples.size < MIN_AUTO_VALID_SAMPLES
+            activeSportType == "auto" && motionSamples.size < MIN_AUTO_VALID_SAMPLES
         ) {
             VideoMotionSummary(
                 inferredSportType = "unknown",
@@ -429,11 +554,17 @@ class LiveWorkoutSession(
                 confidence = 0f,
                 debug = "auto_body_evidence_insufficient motion=${motionSamples.size}/$MIN_AUTO_VALID_SAMPLES"
             )
+        } else if (summaryInput.isEmpty()) {
+            VideoMotionSummary(
+                inferredSportType = activeSportType,
+                repetitionCount = 0,
+                debug = "segment_empty_after_switch=true"
+            )
         } else {
-            RepCounterInference.inferMotionSummary(summaryInput, repCounter, forcedSportType)
+            RepCounterInference.inferMotionSummary(summaryInput, repCounter, activeSportType)
         }
         latestSummary = if (shouldGatePushUp()) finalizePushUpSummary(rawSummary) else rawSummary
-        if (forcedSportType == "auto") {
+        if (activeSportType == "auto") {
             // Keep the report consistent with the number shown during this
             // session. The full-sequence vote is retained in debug, but it is
             // a different aggregation path and must not replace live count.
@@ -446,7 +577,7 @@ class LiveWorkoutSession(
                 )
             }
         }
-        if (forcedSportType == "squat") {
+        if (activeSportType == "squat") {
             // 同俯卧撑：战报不得低于实时界面展示过的累计数。
             if (liveSquatCount > latestSummary.repetitionCount) {
                 latestSummary = latestSummary.copy(
@@ -456,7 +587,7 @@ class LiveWorkoutSession(
                 )
             }
         }
-        if (forcedSportType == "push_up") {
+        if (activeSportType == "push_up") {
             // 战报不得低于实时界面展示过的累计数：全屏滑窗投票与实时状态机
             // 是两套聚合路径，采样稀疏时投票结果可能反而更低，用户会看到
             // "停止后数字缩水"。以实时累计值为下限保证两处一致。
@@ -469,18 +600,41 @@ class LiveWorkoutSession(
                 )
             }
         }
+        // 多运动账本合并：账本 + 当前段 = 各运动最终次数；
+        // 单运动会话账本为空，activeTotal == 当前段次数，行为不变。
+        val perSportReps = linkedMapOf<String, Int>()
+        perSportReps.putAll(repsBySport)
+        val segmentReps = latestSummary.repetitionCount
+        val activeTotal = (repsBySport[activeSportType] ?: 0) + segmentReps
+        if (activeTotal > 0) {
+            perSportReps[activeSportType] = activeTotal
+        }
+        if (activeTotal != segmentReps) {
+            latestSummary = latestSummary.copy(
+                repetitionCount = activeTotal,
+                debug = "${latestSummary.debug} | multi_sport_total=$activeTotal segment=$segmentReps"
+            )
+        }
         recordLog(
-            "session_finish samples=${samples.size} motion=${motionSamples.size} " +
-                "final_count=${latestSummary.repetitionCount} " +
+            "session_finish samples=${allSamples.size} segment=${samples.size} motion=${motionSamples.size} " +
+                "final_count=${latestSummary.repetitionCount} per_sport=$perSportReps " +
                 "final_action=${latestSummary.inferredSportType} " +
                 "live_mnn_count=$liveModelCount live_rule_count=$livePushUpCount " +
                 "debug=${latestSummary.debug}"
         )
 
         val representative = when (latestSummary.inferredSportType) {
-            "squat" -> bestSquat.takeIf { it.bitmap != null } ?: bestQuality
-            "push_up" -> bestPushup.takeIf { it.bitmap != null } ?: bestQuality
-            "boxing" -> bestBoxing.takeIf { it.bitmap != null } ?: bestQuality
+            // 深蹲高光必须是“蹲到底”的帧：直接扫全序列找膝盖角最小且
+            // 姿态可信的帧，而不是依赖逐帧打擂（站直帧可能因检测分高胜出）。
+            "squat" -> deepestSquatHeroFrame(allSamples, sampledPoseFrames)
+                ?: bestSquat.takeIf { it.bitmap != null }
+                ?: bestQuality
+            "push_up" -> deepestPushupHeroFrame(allSamples, sampledPoseFrames)
+                ?: bestPushup.takeIf { it.bitmap != null }
+                ?: bestQuality
+            "boxing" -> deepestBoxingHeroFrame(allSamples, sampledPoseFrames)
+                ?: bestBoxing.takeIf { it.bitmap != null }
+                ?: bestQuality
             else -> bestQuality
         }
         val frame = representative.bitmap ?: return null
@@ -490,12 +644,13 @@ class LiveWorkoutSession(
             bestFrame = frame,
             bestPoseEstimate = estimate,
             motionSummary = latestSummary,
-            frameSamples = samples,
+            frameSamples = allSamples,
             sampledPoseFrames = sampledPoseFrames,
             candidateFrames = candidateFrames,
             sourceLabel = "Live workout ${latestSummary.inferredSportType} ${latestSummary.repetitionCount} reps",
             runtimeLog = runtimeLog.toString(),
-            coachEvents = realtimeCoach.snapshot()
+            coachEvents = realtimeCoach.snapshot(),
+            perSportReps = perSportReps
         )
     }
 
@@ -504,12 +659,12 @@ class LiveWorkoutSession(
         runtimeLog.append(message).append('\n')
     }
 
-    private fun shouldValidateFullBody(): Boolean = forcedSportType == "push_up" || forcedSportType == "auto"
+    private fun shouldValidateFullBody(): Boolean = activeSportType == "push_up" || activeSportType == "auto"
 
-    private fun shouldGatePushUp(): Boolean = forcedSportType == "push_up"
+    private fun shouldGatePushUp(): Boolean = activeSportType == "push_up"
 
     private fun shouldBlockByBodyVisibility(summary: VideoMotionSummary): Boolean {
-        return when (forcedSportType) {
+        return when (activeSportType) {
             "push_up" -> true
             "auto" -> summary.inferredSportType == "push_up"
             else -> false
@@ -845,6 +1000,81 @@ class LiveWorkoutSession(
         val minY = visible.minOf { it.y }
         val maxY = visible.maxOf { it.y }
         return minX <= marginX || maxX >= frame.width - marginX || minY <= marginY || maxY >= frame.height - marginY
+    }
+
+    /**
+     * 全序列扫描选深蹲高光帧：只接受膝盖角有限且真正蹲下（<=135°）的帧，
+     * 深度主导、检测分决胜。samples 与 sampledPoseFrames 逐帧同序写入。
+     */
+    private fun deepestSquatHeroFrame(
+        allSamples: List<ExerciseFrameSample>,
+        frames: List<SampledPoseFrame>
+    ): CandidateFrame? {
+        var best: CandidateFrame? = null
+        allSamples.forEachIndexed { index, sample ->
+            val angle = sample.squatAngle
+            if (!angle.isFinite() || angle > 135f) return@forEachIndexed
+            if (sample.score < 0.30f) return@forEachIndexed
+            val frame = frames.getOrNull(index) ?: return@forEachIndexed
+            val priority = squatHeroPriority(sample)
+            val current = best
+            if (current == null || priority > current.priority) {
+                best = CandidateFrame(frame.bitmap, frame.poseEstimate, frame.timeMs, priority)
+            }
+        }
+        return best
+    }
+
+    /**
+     * 全序列扫描选俯卧撑高光帧：必须是“肘部弯曲、躯干水平趴着”的最低点帧，
+     * 且肩/腕/髓都在画面内——只拍到腿的帧关键点错位，不得入选。
+     */
+    private fun deepestPushupHeroFrame(
+        allSamples: List<ExerciseFrameSample>,
+        frames: List<SampledPoseFrame>
+    ): CandidateFrame? {
+        var best: CandidateFrame? = null
+        allSamples.forEachIndexed { index, sample ->
+            val angle = sample.pushupAngle
+            if (!angle.isFinite() || angle > 130f) return@forEachIndexed
+            if (sample.score < 0.30f) return@forEachIndexed
+            if (sample.torsoHorizontal < 0.5f) return@forEachIndexed
+            val frame = frames.getOrNull(index) ?: return@forEachIndexed
+            val estimate = frame.poseEstimate
+            val shoulderVisible = (5..6).any { hasConfidentPoint(estimate, it, 0.30f) }
+            val wristVisible = (9..10).any { hasConfidentPoint(estimate, it, 0.30f) }
+            val hipVisible = (11..12).any { hasConfidentPoint(estimate, it, 0.30f) }
+            if (!shoulderVisible || !wristVisible || !hipVisible) return@forEachIndexed
+            val priority = pushUpHeroPriority(sample)
+            val current = best
+            if (current == null || priority > current.priority) {
+                best = CandidateFrame(frame.bitmap, estimate, frame.timeMs, priority)
+            }
+        }
+        return best
+    }
+
+    /**
+     * 全序列扫描选拳击高光帧：只接受手臂真正伸展（伸展度 >= 门槛）的出拳帧，
+     * 防守/垂手帧不得入选；伸展度主导、手臂关键点置信决胜。
+     */
+    private fun deepestBoxingHeroFrame(
+        allSamples: List<ExerciseFrameSample>,
+        frames: List<SampledPoseFrame>
+    ): CandidateFrame? {
+        var best: CandidateFrame? = null
+        allSamples.forEachIndexed { index, sample ->
+            val frame = frames.getOrNull(index) ?: return@forEachIndexed
+            val estimate = frame.poseEstimate
+            if (BoxingCounter.strongestExtension(estimate) < BoxingCounter.HERO_MIN_EXTENSION) return@forEachIndexed
+            val priority = BoxingCounter.bestShotPriority(estimate)
+            if (!priority.isFinite()) return@forEachIndexed
+            val current = best
+            if (current == null || priority > current.priority) {
+                best = CandidateFrame(frame.bitmap, estimate, frame.timeMs, priority)
+            }
+        }
+        return best
     }
 
     private fun buildCandidateFrames(representative: CandidateFrame): List<SampledPoseFrame> {
