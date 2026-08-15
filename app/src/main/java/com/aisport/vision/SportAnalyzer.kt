@@ -40,6 +40,16 @@ class SportAnalyzer(private val cacheDir: File, private val mnnEngine: MnnEngine
             "分析动作，只输出JSON:{\"sport_type\":\"squat|jumping_jack|push_up|lunge|plank|running|yoga|unknown\"," +
                 "\"pose_quality\":\"excellent|good|fair|needs_attention|unknown\"," +
                 "\"highlight\":\"简短中文\",\"risk_tip\":\"简短中文\",\"confidence\":0.0}"
+
+        // 运行时 stageHint 是面向 UI 的中英文长句（如 "MNN sliding-window count is active"），
+        // 直接进 prompt 会被模型（尤其未微调的基座模型）复述/幻觉，还会泄漏英文。
+        // 这里映射为与 qwen3vl_finetune 训练数据一致的短 token；计数进行中统一记为
+        // rhythm_steady，未知状态记为 none。
+        private fun stageToken(stageHint: String): String = when {
+            stageHint.isBlank() -> "none"
+            stageHint.contains("有效姿态帧不足") -> "none"
+            else -> "rhythm_steady"
+        }
     }
 
     fun analyze(
@@ -54,17 +64,15 @@ class SportAnalyzer(private val cacheDir: File, private val mnnEngine: MnnEngine
         }
         val imageFile = File(cacheDir, "sport_input_${System.currentTimeMillis()}.png")
         bitmap.compress(Bitmap.CompressFormat.PNG, 100, imageFile.outputStream())
-        // 只保留模型回答实际引用的实测字段：sport/reps/stage/conf/quality/debug。
+        // 只注入纯实测数值：内部 debug 串（mode=/squat=.../mnn_live_count=...）与 UI 长句
+        // stage 会诱导模型复述内部实现并夹带英文，一律不进 prompt。
         val ctx = buildString {
             motionSummary?.let {
                 append("sport=${it.inferredSportType},reps=${it.repetitionCount},")
-                append("stage=${it.stageHint},conf=${"%.2f".format(it.confidence)}")
+                append("stage=${stageToken(it.stageHint)},conf=${"%.2f".format(it.confidence)}")
             }
             poseEstimate?.let {
                 append(if (isEmpty()) "quality=${it.qualityHint}" else ",quality=${it.qualityHint}")
-            }
-            motionSummary?.let {
-                if (it.debug.isNotBlank()) append(",debug=${it.debug}")
             }
         }
         val ctxLine = if (ctx.isEmpty()) "" else "\nctx:$ctx"
@@ -84,7 +92,7 @@ class SportAnalyzer(private val cacheDir: File, private val mnnEngine: MnnEngine
         val imageFile = File(cacheDir, "coach_question_${System.currentTimeMillis()}.jpg")
         imageFile.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 88, it) }
         val context = motionSummary?.let {
-            "sport=${it.inferredSportType},reps=${it.repetitionCount},stage=${it.stageHint},conf=${"%.2f".format(it.confidence)}"
+            "sport=${it.inferredSportType},reps=${it.repetitionCount},stage=${stageToken(it.stageHint)},conf=${"%.2f".format(it.confidence)}"
         }.orEmpty()
         // 与微调数据 coach_qa 样本格式一致：问题 + 一行 ctx + 简短回答约束。
         val prompt = "用户问:$question\nctx:$context\n两句内中文回答，给一条具体纠正；身体不完整则提示全身入镜。"
