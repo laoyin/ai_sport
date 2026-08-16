@@ -644,7 +644,16 @@ class MainActivity : ComponentActivity() {
             }
             else -> {
                 val switchTarget = parseSwitchSportTarget(command)
-                if (switchTarget != null) switchLiveSport(switchTarget, question) else askRealtimeCoach(question)
+                when {
+                    switchTarget != null -> switchLiveSport(switchTarget, question)
+                    // ASR 把运动名听错（实测“俯卧撑”→“服务”）时，命令含切换意图词但
+                    // 匹配不到运动，直接短提示重说，避免掉进问答慢路径白等。
+                    command.contains("切换") || command.contains("换个") -> {
+                        VoiceRuntimeLog.log("command_switch_unclear normalized=$command")
+                        speakLocalCoachAnswer(question, "没听清要切换什么运动，请说切换深蹲、俯卧撑或拳击。")
+                    }
+                    else -> askRealtimeCoach(question)
+                }
             }
         }
     }
@@ -732,8 +741,13 @@ class MainActivity : ComponentActivity() {
         )
         uiState = uiState.copy(coachQuestion = question, coachAnswer = "", status = "AI coach is reviewing your last movement")
         thread {
-            val answer = sportAnalyzer.answerCoachQuestion(review, question, summary)
-                ?: "暂时无法完成分析，请保持全身入镜后再试一次。"
+            val modelAnswer = sportAnalyzer.answerCoachQuestion(review, question, summary)
+            // 大模型退化重试仍失败时，按运动类型走规则兜底，保证演示时永远有
+            // 有意义的中文指导可播报，不再出现“暂时无法分析”。
+            val answer = modelAnswer ?: ruleBasedFallbackAdvice(summary)
+            if (modelAnswer == null) {
+                VoiceRuntimeLog.log("qwen_answer_fallback rule_based sport=${summary?.inferredSportType}")
+            }
             VoiceRuntimeLog.log("qwen_answer length=${answer.length} text=$answer")
             runOnUiThread {
                 uiState = uiState.copy(coachAnswer = answer, status = answer)
@@ -741,6 +755,28 @@ class MainActivity : ComponentActivity() {
                     if (uiState.liveMode && uiState.liveRunning) runOnUiThread { startHandsFreeCoach() }
                 }
             }
+        }
+    }
+
+    /**
+     * 大模型问答失败（退化重试耗尽）后的最终兜底：按运动类型给规则化建议。
+     * 深蹲额外检查最近帧是否弓背（髋屈角 <70°，与 RealtimeCoach 安全规则同阈值）。
+     */
+    private fun ruleBasedFallbackAdvice(summary: VideoMotionSummary?): String {
+        return when (summary?.inferredSportType) {
+            "push_up" -> "注意手臂夹紧身体两侧，肩、髋、脚踝保持一条直线，下放到位再推起。"
+            "squat" -> {
+                val backRounded = liveWorkoutSession?.recentSamples()?.any {
+                    it.score >= 0.35f && it.hipFlexAngle.isFinite() && it.hipFlexAngle < 70f
+                } == true
+                if (backRounded) {
+                    "刚才有弓背的情况，请挺胸直背、收紧核心，避免腰椎受伤。"
+                } else {
+                    "保持背部挺直、挺胸抬头，膝盖对准脚尖方向，蹲到大腿与地面平行。"
+                }
+            }
+            "boxing" -> "出拳时手臂充分伸直，快速收拳护住面部，保持节奏和核心收紧。"
+            else -> "暂时无法完成分析，请保持全身入镜后再试一次。"
         }
     }
 

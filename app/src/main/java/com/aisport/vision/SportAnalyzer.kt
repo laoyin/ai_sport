@@ -50,6 +50,40 @@ class SportAnalyzer(private val cacheDir: File, private val mnnEngine: MnnEngine
             stageHint.contains("有效姿态帧不足") -> "none"
             else -> "rhythm_steady"
         }
+
+        /**
+         * 问答输出消毒：native 守卫只拦单字节占比/非法 UTF-8 型乱码，
+         * 散布型乱码（前半正常中文 + 后半字母表/全大写英文，实测 2026-08-15）
+         * 字节分布正常会漏过。这里按“中文教练回复”的统计特征判废：
+         * 汉字占比过低、或出现长串字母序列/大量空格分隔的单字母，视为退化，
+         * 返回 null 让调用方走规则兜底。
+         */
+        fun sanitizeCoachAnswer(text: String): String? {
+            val trimmed = text.trim()
+            if (trimmed.isEmpty()) return null
+            val cjk = trimmed.count { it in '\u4e00'..'\u9fff' }
+            val letters = trimmed.count { it.isLetter() }
+            val cjkRatio = cjk.toFloat() / trimmed.length
+            // 正常回答汉字占绝对主体；字母几乎只出现在动作名引用，占比不该超 35%。
+            if (cjkRatio < 0.5f || (letters > 0 && letters.toFloat() / trimmed.length > 0.35f)) return null
+            // 长串字母序列（如 RHYTHM STEADY）或 ≥3 个空格分隔的单字母（A B C D）。
+            if (Regex("[A-Za-z]{6,}").containsMatchIn(trimmed)) return null
+            if (Regex("(?:^|\\s)[A-Za-z](?:\\s[A-Za-z]){2,}").containsMatchIn(trimmed)) return null
+            return trimmed
+        }
+
+        /**
+         * 战报文案字段判废：基座模型会直接复读 schema 占位符（实测 highlight
+         * 输出“简短中文”四个字），或吐纯 ASCII 乱码。这类值视为无效，
+         * 走本地规则兜底文案。
+         */
+        private fun isValidCopy(text: String): Boolean {
+            val trimmed = text.trim()
+            if (trimmed.isBlank()) return false
+            if (trimmed.contains("简短中文")) return false
+            if (trimmed.none { it in '\u4e00'..'\u9fff' }) return false
+            return true
+        }
     }
 
     fun analyze(
@@ -96,9 +130,12 @@ class SportAnalyzer(private val cacheDir: File, private val mnnEngine: MnnEngine
         }.orEmpty()
         // 与微调数据 coach_qa 样本格式一致：问题 + 一行 ctx + 简短回答约束。
         val prompt = "用户问:$question\nctx:$context\n两句内中文回答，给一条具体纠正；身体不完整则提示全身入镜。"
+        // 退化兜底：native 守卫拦截退化输出后返回 "{" 开头的错误 JSON；
+        // 散布型乱码（字母表/全大写英文）再过一道中文消毒，不合格同样
+        // 返回 null，调用方立即走规则兜底话术。
         return mnnEngine.runInference(imageFile.absolutePath, prompt)
-            ?.trim()
-            ?.takeIf { it.isNotBlank() && !it.startsWith("{") }
+            ?.takeIf { it.isNotBlank() && !it.trimStart().startsWith("{") }
+            ?.let { sanitizeCoachAnswer(it) }
     }
 
     /** Produces an optional social caption from a measured workout result. */
@@ -202,10 +239,11 @@ class SportAnalyzer(private val cacheDir: File, private val mnnEngine: MnnEngine
             poseQuality = if (analysis.poseQuality != "unknown") analysis.poseQuality
                 else poseEstimate?.qualityHint ?: "unknown",
             summaryTitle = title,
-            highlight = analysis.highlight
-                .takeIf { it.isNotBlank() && matchesSportCopy(it, sportType) }
+            highlight = analysis.highlight.trim()
+                .takeIf { isValidCopy(it) && matchesSportCopy(it, sportType) }
                 ?: fallbackHighlight,
-            riskTip = analysis.riskTip.ifBlank { metrics?.advice.orEmpty() },
+            riskTip = analysis.riskTip.trim().takeIf { isValidCopy(it) }
+                ?: metrics?.advice.orEmpty(),
             slogan = slogan,
             confidence = maxOf(analysis.confidence, motionSummary?.confidence?.toDouble() ?: 0.0),
             durationMs = metrics?.durationMs ?: 0L,

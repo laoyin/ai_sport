@@ -229,6 +229,7 @@ bool ApplyRuntimeConfig(MNN::Transformer::Llm* llm, const std::string& tmpPath) 
     // 再 argmax，无随机性且能打破循环（见 sampler.cpp configMixed）。
     ok &= ApplyConfig(llm, "{\"sampler_type\":\"mixed\"}");
     ok &= ApplyConfig(llm, "{\"mixed_samplers\":[\"penalty\",\"greedy\"]}");
+    // 2026-08-15 实测：1.5 反而让重试两次全部退化，回退 1.2（重试可命中）。
     ok &= ApplyConfig(llm, "{\"repetition_penalty\":1.2}");
     ok &= ApplyConfig(llm, "{\"enable_debug\":false}");
     ok &= ApplyConfig(llm, "{\"use_mmap\":false}");
@@ -298,10 +299,10 @@ struct MnnContext {
     std::string configPath;
     std::string modelDir;
     std::string tmpDir;
-    // 三个调用点（报告 JSON ~75 tokens、教练问答两句话、高光文案 ≤120 字符）
-    // 均为短输出。上限 160 避免模型不自然终止时硬生成到 768 token：
-    // 降频设备上 768 token 要等 60~90s，而 160 token 最坏 ~18s。
-    int maxNewTokens = 160;
+    // 三个调用点（报告 JSON 实测 ~60-70 tokens、教练问答 ~30-55 tokens、
+    // 高光文案 ≤80 tokens）均为短输出，96 足够。退化时硬生成顶上限的
+    // 最坏等待从 ~15s（160 token）降到 ~9s，演示时问答失败路径更快兜底。
+    int maxNewTokens = 96;
 };
 #else
 struct MnnContext {

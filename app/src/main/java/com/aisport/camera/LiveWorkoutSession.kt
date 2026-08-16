@@ -148,6 +148,13 @@ class LiveWorkoutSession(
     fun recentFrames(maxCount: Int = 6): List<SampledPoseFrame> = sampledPoseFrames.takeLast(maxCount)
 
     /**
+     * 教练问答规则兜底用：暴露最近的帧样本（髋/膝角度、检测分），
+     * 大模型推理退化重试仍失败时据此给出规则化纠正建议。
+     */
+    @Synchronized
+    fun recentSamples(maxCount: Int = 90): List<ExerciseFrameSample> = samples.takeLast(maxCount)
+
+    /**
      * 当前段的实时摘要，供教练问答等取运动/次数上下文。
      * uiState.motionSummary 在实时训练中始终为 null（只在结束后才赋值），
      * 问答必须从这里拿当前运动的摘要，否则 prompt 缺失运动上下文。
